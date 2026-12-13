@@ -6,6 +6,8 @@ from pathlib import Path
 from aiohttp import web
 
 from server.enums import TournamentStage
+from tiers.schema import PlayerTierSchema, Tier
+from tiers.storage import tier_storage, tiers_enabled
 from tournament import seasons as seasons_storage
 from tournament.brackets import Brackets
 from tournament.registration import Registration
@@ -26,6 +28,7 @@ from api.schema import (
     HallOfFameResponse,
     RoundsResponse,
     SeasonDetailResponse,
+    TiersResponse,
 )
 
 
@@ -281,3 +284,40 @@ async def season_waitlist(request: web.Request) -> web.Response:
     except Exception:
         entries = []
     return web.json_response([e.to_dict() for e in entries])
+
+
+@route("GET", "/v1/tiers", response=TiersResponse, query={"limit": "integer"})
+async def tiers_leaderboard(request: web.Request) -> web.Response:
+    """Active tier season and ranked leaderboard."""
+    snap = tier_storage.get_season_snapshot()
+    ordered = sorted(
+        snap.players.values(),
+        key=lambda p: (p.tier != Tier.U, p.rating, p.wins),
+        reverse=True,
+    )
+    raw_limit = request.query.get("limit")
+    if raw_limit:
+        try:
+            limit = int(raw_limit)
+            if limit > 0:
+                ordered = ordered[:limit]
+        except ValueError:
+            pass
+    resp = TiersResponse(
+        season_id=snap.season_id,
+        started_at=snap.started_at,
+        ends_at=snap.ends_at,
+        enabled=tiers_enabled(),
+        players=[p.to_dict() for p in ordered],
+    )
+    return web.json_response(resp.to_dict())
+
+
+@route("GET", "/v1/tiers/{account_id}", response=PlayerTierSchema)
+async def tier_player(request: web.Request) -> web.Response:
+    """Single player tier record for the active tier season."""
+    account_id = request.match_info["account_id"]
+    player = tier_storage.get_player(account_id)
+    if player is None:
+        raise web.HTTPNotFound(reason="No tier record for this account.")
+    return web.json_response(player.to_dict())

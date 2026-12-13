@@ -2,11 +2,13 @@
 
 import json
 import random
+import time
 
+from server import config
 from server.enums import Status, TournamentMode, TournamentStage
 from server.notify import send_event
 from server.storage import Storage
-from tournament import stages
+from tournament import posts, seeding, stages
 from tournament.storage import SEASONS_DIR
 from tournament.registration import Registration
 from tournament.graphics import runner
@@ -103,7 +105,10 @@ class Brackets(Storage):
                             }
             else:
                 entry["stage"] = "knockout"
+                entry["bracket"] = m.bracket or ""
                 entry["round_label"] = round_label(m)
+            if m.deadline_at:
+                entry["deadline_at"] = m.deadline_at
 
             payload.append(entry)
 
@@ -113,10 +118,28 @@ class Brackets(Storage):
         """payload for every playable match that has already been announced."""
         return self._build_round_payload([])
 
+    def _stamp_deadlines(self, keys: list[str]) -> None:
+        """sets deadline_at on newly released matches if round_deadline_hours > 0."""
+        try:
+            hours = float(config.discord.get("round_deadline_hours", 48))
+        except (TypeError, ValueError):
+            hours = 48.0
+        if hours <= 0 or not keys:
+            return
+        deadline = time.time() + hours * 3600
+        key_set = set(keys)
+        matches = self.list_matches(include_pending=True)
+        for k, m in matches.items():
+            if k in key_set and m.deadline_at <= 0:
+                m.deadline_at = deadline
+                self.save_match(m)
+
     def _fire_round_event(self) -> None:
         """fires round_started immediately, no queueing. used for the first round."""
         payload = self._build_round_payload([])
         if payload:
+            self._stamp_deadlines([m["key"] for m in payload])
+            payload = self._build_round_payload([])
             send_event("round_started", season_id=self.season_id, matches=payload)
 
     def _queue_round_start(self, matches: list[dict]) -> None:
@@ -142,7 +165,13 @@ class Brackets(Storage):
         pending = brackets.pending_round_start
         if not pending:
             return False
-        if not send_event("round_started", season_id=self.season_id, matches=pending):
+        self._stamp_deadlines([m["key"] for m in pending])
+        refreshed = self._build_round_payload(
+            [], include_pending=True
+        )
+        pending_keys = {m["key"] for m in pending}
+        to_send = [m for m in refreshed if m["key"] in pending_keys] or pending
+        if not send_event("round_started", season_id=self.season_id, matches=to_send):
             return False
         brackets.pending_round_start = []
         self.commit_meta(brackets)
@@ -349,8 +378,10 @@ class Brackets(Storage):
         self.send_stage_brackets()
 
         if old_rounds != brackets.active_rounds:
-            if not old_rounds:
+            if not old_rounds and posts.hold_hours() <= 0:
                 self._fire_round_event()
+            elif not old_rounds:
+                self._queue_round_start(self._build_round_payload([]))
             else:
                 self._try_queue_transition(old_rounds)
 
@@ -374,7 +405,8 @@ class Brackets(Storage):
 
     def generate_double_elimination(self, teams: list) -> bool:
         """generates the double elimination bracket for the teams (any number, at least 4)."""
-        self.start_stage(stages.build_double(teams), TournamentMode.DOUBLE)
+        ordered = seeding.seed_teams(self.season_id, teams)
+        self.start_stage(stages.build_double(ordered, seeded=True), TournamentMode.DOUBLE)
         return True
 
     def update_match(self, match: MatchSchema) -> None:
@@ -539,10 +571,15 @@ class Brackets(Storage):
         "pairs the teams for the first round of the main-stage."
         pairings = []
         if isinstance(teams, list):
-            shuffled = teams.copy()
-            random.shuffle(shuffled)
-            for i in range(0, len(teams), 2):
-                pairings.append((shuffled[i], shuffled[i + 1]))
+            ordered = seeding.seed_teams(self.season_id, teams)
+            n = len(ordered)
+            if n & (n - 1) == 0 and n >= 2:
+                bracket = stages.seed_order(n)
+                for i in range(0, n, 2):
+                    pairings.append((ordered[bracket[i] - 1], ordered[bracket[i + 1] - 1]))
+            else:
+                for i in range(0, n // 2):
+                    pairings.append((ordered[i], ordered[n - 1 - i]))
         else:
             group_keys = list(teams.keys())
             groups_count = len(group_keys)
@@ -625,6 +662,49 @@ class Brackets(Storage):
         """sends groupstage brackets with webhooks."""
         runner.run(data={"type": "group-stage", "season_id": self.season_id})
 
+    def check_deadlines(self, ready_players: dict[str, set[str]]) -> None:
+        """auto-walkovers 1-sided no-shows and notifies staff on 2-sided no-shows."""
+        now = time.time()
+        for key, match in list(self.list_matches().items()):
+            if match.is_bye or match.status != Status.PENDING or match.deadline_at <= 0:
+                continue
+            if now < match.deadline_at:
+                continue
+
+            ready_set = ready_players.get(key, set())
+            t_ready = []
+            for mt in match.teams:
+                try:
+                    team = self.get_team(mt.name)
+                    accounts = {m.account_id for m in team.members if m.account_id}
+                except Exception:
+                    accounts = set()
+                t_ready.append(bool(ready_set & accounts))
+
+            if t_ready[0] != t_ready[1]:
+                winner_idx = 0 if t_ready[0] else 1
+                loser_idx = 1 - winner_idx
+                winner_name = match.teams[winner_idx].name
+                loser_name = match.teams[loser_idx].name
+                self.give_win_by_key(key, winner_idx)
+                send_event(
+                    "deadline_walkover",
+                    season_id=self.season_id,
+                    key=key,
+                    winner=winner_name,
+                    loser=loser_name,
+                )
+            elif not t_ready[0] and not t_ready[1] and not match.deadline_notified:
+                match.deadline_notified = True
+                self.save_match(match)
+                send_event(
+                    "deadline_noshow",
+                    season_id=self.season_id,
+                    key=key,
+                    team1=match.teams[0].name,
+                    team2=match.teams[1].name,
+                )
+
     def send_results(self, match: MatchSchema, key: str) -> None:
         team1 = match.teams[0]
         team2 = match.teams[1]
@@ -638,6 +718,8 @@ class Brackets(Storage):
             "series2": team2.series,
             "key": key,
             "season_id": self.season_id,
+            "mvp": match.mvp,
+            "box_score": match.box_score[:5],
         }
         runner.run(data={"type": "results", "details": details, "season_id": self.season_id})
 

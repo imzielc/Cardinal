@@ -84,6 +84,10 @@ class MatchSchema(BaseSchema):
     is_bye: bool = False
     label: str = ""
     bench_activations: dict[str, BenchActivationSchema] = field(default_factory=dict)
+    mvp: str = ""
+    box_score: list[dict] = field(default_factory=list)
+    deadline_at: float = 0.0
+    deadline_notified: bool = False
 
 
 @dataclass

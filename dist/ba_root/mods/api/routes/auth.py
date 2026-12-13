@@ -158,8 +158,12 @@ async def discord_callback(request: web.Request) -> web.Response:
         discord_id=discord_id,
         discord_name=display,
     )
-    resp_obj = LoginResponse(token=token, kind="discord")
-    response = web.json_response(resp_obj.to_dict())
+    frontend_url = str(config.api.get("frontend_url") or "").strip()
+    if frontend_url:
+        response = web.HTTPFound(frontend_url)
+    else:
+        resp_obj = LoginResponse(token=token, kind="discord")
+        response = web.json_response(resp_obj.to_dict())
     _set_session_cookie(response, token)
     return response
 

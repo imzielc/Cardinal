@@ -7,6 +7,8 @@ from bascenev1._stats import PlayerRecord, Stats
 from stats import stats, update_stats
 from tiers.engine import process_round
 from tiers.tracker import tracker
+from tournament.match_stats import match_stats
+from tournament.storage import SEASONS_DIR
 
 from . import patch_method
 
@@ -15,10 +17,9 @@ from . import patch_method
 def new_on_begin(self) -> None:
     """modified."""
     if os.getenv("TOURNAMENT_MATCH") is not None:
-        if stats.tournament_path.is_dir():
-            stats.tournament_path = (
-                stats.tournament_path / os.getenv("TOURNAMENT_MATCH") / "stats.json"
-            )
+        stats.tournament_path = (
+            SEASONS_DIR / os.getenv("TOURNAMENT_MATCH") / "stats.json"
+        )
         if hasattr(bascenev1, "is_elimination") and not bascenev1.is_elimination:
             return
         update_stats(self._stats, tournament=True)
@@ -29,8 +30,11 @@ def new_on_begin(self) -> None:
 @patch_method(Stats, "player_scored")
 def new_player_scored(self, player, base_points: int = 1, **kwargs):
     res = new_player_scored.original(self, player, base_points, **kwargs)
-    if tracker.active and not kwargs.get("kill", False):
-        tracker.on_objective_score(player)
+    if not kwargs.get("kill", False):
+        if tracker.active:
+            tracker.on_objective_score(player)
+        if match_stats.active:
+            match_stats.on_objective(player)
     return res
 
 

@@ -90,6 +90,26 @@ class SocketTunnel(threading.Thread):
             result = manager.force_start_match(data["match_key"])
             sock.sendto(json.dumps(result).encode("utf-8"), addr)
 
+        elif action == "ready_status":
+            from tournament.manager import manager
+
+            active = None
+            if manager.active_match:
+                teams = manager.active_match.match.teams
+                active = f"{teams[0].name} vs {teams[1].name}"
+            result = {"active": active, "matches": manager.ready_status()}
+            sock.sendto(json.dumps(result).encode("utf-8"), addr)
+
+        elif action == "check_deadlines":
+            from tournament.manager import manager
+
+            if manager.brackets and not manager.active_match:
+                try:
+                    manager.brackets.check_deadlines(manager.ready_players)
+                except Exception:
+                    pass
+            sock.sendto(json.dumps({"ok": True}).encode("utf-8"), addr)
+
         elif action == "activate_bench":
             from tournament.manager import manager
 

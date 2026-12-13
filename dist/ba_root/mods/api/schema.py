@@ -3,6 +3,7 @@
 from dataclasses import dataclass, field
 
 from server.enums import SeriesType, TournamentMode, TournamentStage, TournamentType
+from tiers.schema import PlayerTierSchema
 from tournament.schema import PlacementSchema, RoundSchema
 
 
@@ -10,13 +11,6 @@ from tournament.schema import PlacementSchema, RoundSchema
 class HealthResponse:
     status: str = ""
     public_url: str = ""
-
-
-@dataclass
-class SpecResponse:
-    version: str = ""
-    generated_at: int = 0
-    endpoints: list[dict] = field(default_factory=list)
 
 
 @dataclass
@@ -130,3 +124,12 @@ class WinResponse:
 @dataclass
 class UuidUpdateRequest:
     uuid: str = ""
+
+
+@dataclass
+class TiersResponse:
+    season_id: str = ""
+    started_at: float = 0.0
+    ends_at: float = 0.0
+    enabled: bool = False
+    players: list[PlayerTierSchema] = field(default_factory=list)

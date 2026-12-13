@@ -1269,3 +1269,45 @@ class TournamentCommands(
             return
 
         await interaction.response.send_message("Report sent to staff.", ephemeral=True)
+
+    @app_commands.command(name="ready-status")
+    @require(Authority.ADMIN)
+    async def ready_status(self, interaction: Interaction) -> None:
+        """shows readiness counts and missing players for pending matches."""
+        season_id = seasons.active_season
+        if not int(season_id):
+            await interaction.response.send_message(
+                "There is no tournament season opened currently.", ephemeral=True
+            )
+            return
+
+        await interaction.response.defer(ephemeral=True)
+        try:
+            result = await GameClient().send_action("ready_status", response=True)
+        except Exception as e:
+            await interaction.followup.send(f"Failed to query game: {e}", ephemeral=True)
+            return
+
+        if not isinstance(result, dict):
+            await interaction.followup.send("No response from game server.", ephemeral=True)
+            return
+
+        lines = []
+        if result.get("active"):
+            lines.append(f"**Active match:** {result['active']}")
+        for m in result.get("matches", []):
+            team_lines = []
+            for tname, info in m.get("teams", {}).items():
+                missing = [
+                    f"<@{mb['discord_id']}>"
+                    for mb in info.get("members", [])
+                    if not mb.get("ready") and mb.get("discord_id")
+                ]
+                miss_txt = f" (missing: {', '.join(missing)})" if missing else ""
+                team_lines.append(f"{tname} `{info['ready']}/{info['min']}`{miss_txt}")
+            lines.append(f"- `{m['match_key']}`: " + " | ".join(team_lines))
+
+        await interaction.followup.send(
+            "\n".join(lines) if lines else "No pending or active matches.",
+            ephemeral=True,
+        )

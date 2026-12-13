@@ -359,9 +359,11 @@ def _match_header(payload_match: dict) -> str:
         return header + "Standings:\n" + "\n".join(lines)
 
     label = payload_match.get("round_label")
+    deadline = int(payload_match.get("deadline_at") or 0)
+    dl_txt = f"\nDeadline: <t:{deadline}:R> (<t:{deadline}:f>)" if deadline else ""
     if label:
-        return f"**{team1} vs {team2}** — {label} — coordinate your match timings here."
-    return f"**{team1} vs {team2}** — coordinate your match timings here."
+        return f"**{team1} vs {team2}** — {label}\nCoordinate your match timings here.{dl_txt}"
+    return f"**{team1} vs {team2}**\nCoordinate your match timings here.{dl_txt}"
 
 
 # ---- handlers ----
@@ -571,6 +573,42 @@ async def on_round_started(bot: commands.Bot, payload: dict) -> None:
     # ping each team in their own thread about the matches that were just announced.
     if not created_keys:
         return
+
+    # post one grouped Winners / Losers summary to the brackets channel
+    groups: dict[str, list[str]] = {}
+    deadline_ts = 0
+    for match in matches:
+        if str(match.get("key") or "") not in created_keys:
+            continue
+        bracket = match.get("bracket") or ("group" if match.get("stage") == "group" else "main")
+        section = {
+            "winners": "Winners Bracket",
+            "losers": "Losers Bracket",
+            "grand-final": "Grand Final",
+            "group": "Group Stage",
+        }.get(bracket, "Main Stage")
+        lbl = match.get("round_label") or f"Group {match.get('group_id', '')}".strip()
+        groups.setdefault(section, []).append(
+            f"- {match.get('team1')} vs {match.get('team2')}" + (f" ({lbl})" if lbl else "")
+        )
+        if not deadline_ts and match.get("deadline_at"):
+            deadline_ts = int(match["deadline_at"])
+
+    if groups:
+        summary = [f"**Season {season_id} — New Matches**"]
+        if deadline_ts:
+            summary.append(f"Deadline: <t:{deadline_ts}:R> (<t:{deadline_ts}:f>)")
+        for sec_name in ("Winners Bracket", "Losers Bracket", "Grand Final", "Main Stage", "Group Stage"):
+            items = groups.get(sec_name)
+            if items:
+                summary.append(f"\n**{sec_name}**\n" + "\n".join(items))
+        try:
+            await channel.send(
+                "\n".join(summary)[:2000],
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+        except Exception:
+            pass
 
     team_matches: dict[str, list[tuple[dict, int]]] = {}
     for match in matches:
@@ -936,6 +974,50 @@ async def on_swap_vote_closed(bot: commands.Bot, payload: dict) -> None:
     except Exception:
         pass
 
+async def on_deadline_walkover(bot: commands.Bot, payload: dict) -> None:
+    """announces an automated walkover when one team checked in and the other missed deadline."""
+    winner = payload.get("winner") or ""
+    loser = payload.get("loser") or ""
+    key = payload.get("key") or ""
+    if not winner or not loser:
+        return
+    try:
+        channel_id = int(config.discord.get("brackets_channel_id", 0))
+    except (TypeError, ValueError):
+        channel_id = 0
+    if not channel_id:
+        return
+    try:
+        channel = bot.get_channel(channel_id) or await bot.fetch_channel(channel_id)
+        await channel.send(
+            f"**Walkover (`{key}`):** **{loser}** did not check in before the deadline. **{winner}** advances.",
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+    except Exception:
+        pass
+
+
+async def on_deadline_noshow(bot: commands.Bot, payload: dict) -> None:
+    """pings staff when neither team checked in before the round deadline."""
+    key = payload.get("key") or ""
+    t1 = payload.get("team1") or ""
+    t2 = payload.get("team2") or ""
+    try:
+        channel_id = int(config.discord.get("staff_channel_id", 0))
+    except (TypeError, ValueError):
+        channel_id = 0
+    if not channel_id:
+        return
+    try:
+        channel = bot.get_channel(channel_id) or await bot.fetch_channel(channel_id)
+        await channel.send(
+            f"**Double no-show (`{key}`):** **{t1}** vs **{t2}** missed the round deadline with neither team ready. Staff decision needed.",
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+    except Exception:
+        pass
+
+
 HANDLERS = {
     "team_verified": on_team_verified,
     "round_started": _locked_round_started,
@@ -947,4 +1029,6 @@ HANDLERS = {
     "bench_activated": on_bench_activated,
     "swap_vote_opened": on_swap_vote_opened,
     "swap_vote_closed": on_swap_vote_closed,
+    "deadline_walkover": on_deadline_walkover,
+    "deadline_noshow": on_deadline_noshow,
 }

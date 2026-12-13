@@ -1,6 +1,7 @@
 """tournament-related commands."""
 
 from server.clients import Client
+from server.enums import Authority
 from tournament import seasons
 from tournament.link import link
 from tournament.manager import manager
@@ -63,3 +64,26 @@ def link_account(client: Client, args: list[str]):
         client.error("That code is invalid or has expired, use /link on discord to get a new one.")
         return
     client.success("Linked! You can now register in discord.")
+
+
+@on_command(name="/readycheck", authority=Authority.ADMIN)
+def ready_check(client: Client):
+    """shows readiness status for pending tournament matches."""
+    season_id = seasons.active_season
+    if not int(season_id):
+        client.error("There is no tournament ongoing.")
+        return
+    if manager.active_match:
+        t0 = manager.active_match.match.teams[0].name
+        t1 = manager.active_match.match.teams[1].name
+        client.success(f"Match active: {t0} vs {t1}")
+        return
+    statuses = manager.ready_status()
+    if not statuses:
+        client.success("No pending tournament matches.")
+        return
+    for item in statuses:
+        parts = []
+        for tname, info in item["teams"].items():
+            parts.append(f"{tname} {info['ready']}/{info['min']}")
+        client.success(f"{item['match_key']}: " + " vs ".join(parts))

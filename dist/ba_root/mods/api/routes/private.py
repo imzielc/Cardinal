@@ -7,13 +7,9 @@ from tournament.brackets import Brackets
 from tournament.link import link as link_storage
 from tournament.registration import Registration
 from api.audit import audit
+from api.auth import require_admin
 from api.registry import route
 from api.schema import LinksResponse, OkResponse, UuidUpdateRequest, WinResponse
-
-
-def _require_auth(request: web.Request) -> None:
-    if request.get("auth") is None:
-        raise web.HTTPUnauthorized(reason="Authentication required.")
 
 
 def _actor(request: web.Request) -> str:
@@ -32,7 +28,7 @@ def _resolve(season_id: str) -> str:
 @route("GET", "/v1/admin/links", response=LinksResponse, auth="required")
 async def admin_links(request: web.Request) -> web.Response:
     """Every discord<->account link, plus the pending code count."""
-    _require_auth(request)
+    require_admin(request)
     db = link_storage.read()
     resp = LinksResponse(
         links=dict(db.links),
@@ -50,7 +46,7 @@ async def admin_links(request: web.Request) -> web.Response:
 )
 async def give_win(request: web.Request) -> web.Response:
     """Awards the win to team 1 or 2 of a match."""
-    _require_auth(request)
+    require_admin(request)
     sid = _resolve(request.match_info["season_id"])
     try:
         match_key = request.match_info["match_key"]
@@ -85,7 +81,7 @@ async def give_win(request: web.Request) -> web.Response:
 )
 async def change_uuid(request: web.Request) -> web.Response:
     """Updates the device uuid of a registered player."""
-    _require_auth(request)
+    require_admin(request)
     sid = _resolve(request.match_info["season_id"])
     discord_id = str(request.match_info["discord_id"])
 

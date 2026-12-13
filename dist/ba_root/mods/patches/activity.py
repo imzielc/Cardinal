@@ -9,6 +9,7 @@ from bascenev1lib.game.elimination import EliminationGame
 
 from tiers.engine import show_lobby_tier_badge
 from tiers.tracker import tracker
+from tournament.match_stats import match_stats
 from utilities import server_text
 from utilities.endvote import EndVote
 from utilities.team_balancer import check_team_balance
@@ -31,11 +32,25 @@ def _is_casual_game(activity: Any) -> bool:
     return True
 
 
+def _is_tournament_game(activity: Any) -> bool:
+    from tournament.session import TournamentSession
+
+    if not isinstance(activity, GameActivity):
+        return False
+    try:
+        return isinstance(activity.session, TournamentSession)
+    except Exception:
+        return False
+
+
 @patch_method(Activity, "end", initial=True)
 def end(*args, **kwargs):
     if args and _is_casual_game(args[0]):
         results = args[1] if len(args) > 1 else kwargs.get("results")
         tracker.set_outcome(args[0], results)
+    elif args and _is_tournament_game(args[0]) and match_stats.active:
+        results = args[1] if len(args) > 1 else kwargs.get("results")
+        match_stats.on_round_end(results)
     # if there is an end vote ongoing, just close it.
     EndVote.end()
     # balance teams if needed.
@@ -60,22 +75,32 @@ def on_begin(*args, **kwargs):
     if _is_casual_game(activity):
         tracker.reset(activity)
         show_lobby_tier_badge(activity)
+    elif _is_tournament_game(activity):
+        match_stats.on_round_begin(activity)
 
 
 @patch_method(GameActivity, "handlemessage")
 def game_handlemessage(self, msg: Any) -> Any:
-    if isinstance(msg, bascenev1.PlayerDiedMessage) and tracker.active:
+    if isinstance(msg, bascenev1.PlayerDiedMessage) and (tracker.active or match_stats.active):
         try:
             victim = msg.getplayer(self.playertype)
             killer = msg.getkillerplayer(self.playertype)
             how_val = getattr(msg.how, "value", str(msg.how))
-            tracker.on_player_died(
-                victim=victim,
-                killer=killer,
-                killed=msg.killed,
-                how_value=how_val,
-                activity=self,
-            )
+            if tracker.active:
+                tracker.on_player_died(
+                    victim=victim,
+                    killer=killer,
+                    killed=msg.killed,
+                    how_value=how_val,
+                    activity=self,
+                )
+            if match_stats.active:
+                match_stats.on_player_died(
+                    victim=victim,
+                    killer=killer,
+                    killed=msg.killed,
+                    activity=self,
+                )
         except Exception:
             pass
     return game_handlemessage.original(self, msg)

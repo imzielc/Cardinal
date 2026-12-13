@@ -7,6 +7,7 @@ from server import config
 from server.enums import Status
 from server.notify import send_event
 from tournament.brackets import Brackets
+from tournament.match_stats import match_stats
 from tournament.registration import Registration
 from tournament.schema import (
     BenchActivationSchema,
@@ -73,6 +74,7 @@ class Manager:
 
     def cancel(self) -> None:
         was_playing = self.active_match is not None
+        match_stats.reset()
         self.active_match = None
         self.pending_matches.clear()
         self.players.clear()
@@ -526,6 +528,15 @@ class Manager:
             "floor_met": all(t["ready"] >= 1 for t in teams_info.values()),
         }
 
+    def ready_status(self) -> list[dict]:
+        """returns readiness summary for all pending matches."""
+        self.sync()
+        out = []
+        for key in self.pending_matches:
+            snap = self._readiness_snapshot(key)
+            out.append({"match_key": key, **snap})
+        return out
+
     def handle_player_ready(self, account_id: str, uuid: str) -> dict:
         self.sync()
         match_id = self.players.get(account_id, [None, None])[0]
@@ -705,11 +716,22 @@ class Manager:
             return
 
         self.save_score()
+        mvp, box_score = match_stats.finalize()
+        self.active_match.match.mvp = mvp
+        self.active_match.match.box_score = box_score
+        if mvp:
+            top = ", ".join(
+                f"{e['name']} ({e['kills']}K/{e['deaths']}D)"
+                for e in box_score[:3]
+            )
+            bascenev1.chatmessage(f"Match MVP: {mvp} | Top: {top}")
 
         send_event(
             "match_ended",
             season_id=self.season_id,
             key=self.active_match.key,
+            mvp=mvp,
+            box_score=box_score,
         )
 
         if self.active_match.match.group_id:
@@ -723,6 +745,7 @@ class Manager:
 
     def start_tournament_session(self) -> None:
         os.environ["TOURNAMENT_MATCH"] = self.season_id
+        match_stats.begin_match(self.active_match.key)
         self.brackets.announce_match_start(self.active_match.match)
         from .activity import TournamentTransitionActivity
 

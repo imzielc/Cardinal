@@ -32,34 +32,41 @@ class TournamentSession(DualTeamSession):
             manager.active_match
             and not client.account_id in manager.active_match.players
         ):
-            # a match is active, if the player is not any of the teams of the match, dont let them join.
-            client.error("A match is active. You cannot join.")
+            teams = manager.active_match.match.teams
+            t0 = teams[0].name if len(teams) > 0 else "Team 1"
+            t1 = teams[1].name if len(teams) > 1 else "Team 2"
+            client.error(
+                f"Match in progress: {t0} vs {t1} (BO{self._series_length}). Spectate or wait for it to finish."
+            )
             return False
 
         return super().on_player_request(player)
 
     def create_scoreboard(self) -> None:
-        """ adds score, series texts with their team names."""
+        """adds bracket label and team series scores safely inside the top-left zone."""
+        from tournament.brackets import round_label
+
+        label = round_label(manager.active_match.match)
         bascenev1.newnode(
             "text",
             attrs={
-                "text": "vs",
-                "position": (-600, 250),
-                "color": (0.5, 0.5, 1),
-                "scale": 0.75,
-                "h_align": "center",
+                "text": f"{label} · BO{self._series_length}",
+                "position": (-575, 298),
+                "color": (0.72, 0.80, 0.92),
+                "scale": 0.65,
+                "h_align": "left",
             },
         )
-        team_y_positions = [275, 220]
+        team_y_positions = [268, 236]
         for team in manager.active_match.match.teams:
             team.text = bascenev1.newnode(
                 "text",
                 attrs={
                     "text": f"{team.name}: {manager.active_match.match.last_scores[team.idx]}/{team.series}",
-                    "position": (-600, team_y_positions[team.idx]),
-                    "color": (1, 1, 0),
-                    "scale": 0.8,
-                    "h_align": "center",
+                    "position": (-575, team_y_positions[team.idx]),
+                    "color": (1.0, 0.92, 0.45),
+                    "scale": 0.75,
+                    "h_align": "left",
                 },
             )
 

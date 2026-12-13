@@ -98,6 +98,11 @@ class MaintenanceScheduler(commands.Cog):
         except Exception:
             print(f"Discord: panel reap failed:\n{format_exc()}")
 
+        try:
+            await GameClient().send_action("check_deadlines", response=False)
+        except Exception:
+            pass
+
     async def _expire_bench(self, season_id: str) -> None:
         try:
             result = await GameClient().send_action("expire_bench", response=True)

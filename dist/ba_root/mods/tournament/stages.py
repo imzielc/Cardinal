@@ -130,9 +130,11 @@ def build_single(pairings: list[tuple[str, str]]) -> Stage:
     return {MAIN_STAGE: rounds}
 
 
-def build_double(teams: list[str], rng: random.Random | None = None) -> Stage:
+def build_double(
+    teams: list[str], rng: random.Random | None = None, seeded: bool = False
+) -> Stage:
     """double elimination for the teams (any number, at least 4): the whole bracket, with the
-    byes settled. the seeding is random."""
+    byes settled. uses caller seed order when seeded=True, else shuffles."""
     if len(teams) < MINIMUM_TEAMS:
         raise ValueError(f"Double elimination needs at least {MINIMUM_TEAMS} teams.")
     rng = rng or random.Random()
@@ -140,12 +142,13 @@ def build_double(teams: list[str], rng: random.Random | None = None) -> Stage:
     size = 1 << (len(teams) - 1).bit_length()
     rounds = size.bit_length() - 1
 
-    seeded = list(teams)
-    rng.shuffle(seeded)
+    seeded_teams = list(teams)
+    if not seeded:
+        rng.shuffle(seeded_teams)
     order = seed_order(size)
 
     def team_at(seed: int) -> str | None:
-        return None if seed > len(seeded) else seeded[seed - 1]
+        return None if seed > len(seeded_teams) else seeded_teams[seed - 1]
 
     # ---- winners bracket ----
     winners: dict[str, RoundSchema] = {}
@@ -187,7 +190,10 @@ def build_double(teams: list[str], rng: random.Random | None = None) -> Stage:
             dropping = round_id // 2 + 1
             count = size >> dropping
             for match_id in range(1, count + 1):
-                dropped = count - match_id + 1 if (round_id // 2) % 2 == 1 else match_id
+                if dropping == 2:
+                    dropped = count - match_id + 1
+                else:
+                    dropped = ((match_id - 1 + count // 2) % count) + 1
                 matches[str(match_id)] = _match(
                     LOSERS,
                     round_id,
