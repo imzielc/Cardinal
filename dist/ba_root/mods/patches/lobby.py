@@ -32,6 +32,12 @@ def on_player_leave(self, player: bascenev1.SessionPlayer) -> None:
         from tournament.manager import manager
 
         manager.handle_player_leave(identifier)
+    if identifier:
+        from tiers.tracker import tracker
+        from tournament.session import TournamentSession
+
+        if not isinstance(self, TournamentSession):
+            tracker.on_player_leave(identifier)
 
 
 @patch_method(bascenev1._hooks, "on_client_joined")

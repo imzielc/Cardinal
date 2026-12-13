@@ -21,6 +21,9 @@
         "enable": false,
         "leaderboard": false
     },
+    "tiers": {
+        "enable": true
+    },
     "otp_verification": {
         "enable": false,
         "days": 7

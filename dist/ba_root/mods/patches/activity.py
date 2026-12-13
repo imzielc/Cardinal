@@ -1,18 +1,46 @@
-from . import patch_method
+from time import monotonic
+from typing import Any
+
+import bascenev1
 from bascenev1._activity import Activity
+from bascenev1._coopsession import CoopSession
+from bascenev1._gameactivity import GameActivity
 from bascenev1lib.game.elimination import EliminationGame
+
+from tiers.engine import show_lobby_tier_badge
+from tiers.tracker import tracker
+from utilities import server_text
 from utilities.endvote import EndVote
 from utilities.team_balancer import check_team_balance
-from time import monotonic
-from utilities import server_text
-import bascenev1
+
+from . import patch_method
+
+
+def _is_casual_game(activity: Any) -> bool:
+    from tiers.storage import tiers_enabled
+    from tournament.session import TournamentSession
+
+    if not tiers_enabled() or not isinstance(activity, GameActivity):
+        return False
+    try:
+        session = activity.session
+    except Exception:
+        return False
+    if isinstance(session, (TournamentSession, CoopSession)):
+        return False
+    return True
+
 
 @patch_method(Activity, "end", initial=True)
 def end(*args, **kwargs):
+    if args and _is_casual_game(args[0]):
+        results = args[1] if len(args) > 1 else kwargs.get("results")
+        tracker.set_outcome(args[0], results)
     # if there is an end vote ongoing, just close it.
     EndVote.end()
     # balance teams if needed.
     check_team_balance()
+
 
 @patch_method(Activity, "on_begin", initial=True)
 def on_begin(*args, **kwargs):
@@ -26,17 +54,39 @@ def on_begin(*args, **kwargs):
     actlow = str(activity).lower()
     if "elimination" in actlow:
         bascenev1.is_elimination = True
-        return
-    elif "scorescreen" in actlow:
-        return
+    elif "scorescreen" not in actlow:
+        bascenev1.is_elimination = False
 
-    bascenev1.is_elimination = False
+    if _is_casual_game(activity):
+        tracker.reset(activity)
+        show_lobby_tier_badge(activity)
+
+
+@patch_method(GameActivity, "handlemessage")
+def game_handlemessage(self, msg: Any) -> Any:
+    if isinstance(msg, bascenev1.PlayerDiedMessage) and tracker.active:
+        try:
+            victim = msg.getplayer(self.playertype)
+            killer = msg.getkillerplayer(self.playertype)
+            how_val = getattr(msg.how, "value", str(msg.how))
+            tracker.on_player_died(
+                victim=victim,
+                killer=killer,
+                killed=msg.killed,
+                how_value=how_val,
+                activity=self,
+            )
+        except Exception:
+            pass
+    return game_handlemessage.original(self, msg)
+
 
 @patch_method(EliminationGame, "on_player_leave")
 def on_player_leave(self, player):
     # balance the lives if the player had any.
     if player.lives > 0:
         from utilities.lives_balancer import balance_lives
+
         balance_lives(self, player)
     # return original method result
     return on_player_leave.original(self, player)

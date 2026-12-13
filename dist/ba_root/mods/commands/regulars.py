@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import bascenev1
 
-from server.clients import Client, all_clients
+from server.clients import Client, all_clients, fetch_client
 
 from . import on_command
 
@@ -28,22 +28,66 @@ def list(client: Client):
     client.success(string)
 
 
-@on_command(name="/stats")
-def show_stats(client: Client) -> None:
-    """shows the client his stats."""
-    from stats import stats
+@on_command(name="/stats", aliases=["/rank"], usage="/rank [client id]")
+def show_stats(client: Client, args: list[str]) -> None:
+    """shows the client's or target's tier, rating, archetype, and season info."""
+    import time
+    from tiers.schema import Tier
+    from tiers.storage import tier_storage, tiers_enabled
 
-    if _stats := stats.get(client.account_id):
-        message = "{} | score: {} | kills: {} | deaths: {} | games: {}".format(
-            _stats["rank"],
-            _stats["score"],
-            _stats["kills"],
-            _stats["deaths"],
-            _stats["games"],
-        )
-        client.send(message, sender="rank")
+    if not tiers_enabled():
+        client.error("Tier system is currently disabled.")
         return
-    client.error("Your stats will be available soon.")
+
+    target = fetch_client(args[0]) if args else client
+    if target is None:
+        client.error("No client with that id. Use /list to see the ids.")
+        return
+
+    season = tier_storage.get_season_snapshot()
+    days_left = max(0, int((season.ends_at - time.time()) // 86400))
+    p = tier_storage.get_player(target.account_id)
+    prefix = f"{target.name}: " if target is not client else ""
+    if p is None:
+        client.error(
+            f"{prefix}Tier [U] | Play 5 rated matches (3+ players) to calibrate. (Season {season.season_id}, {days_left}d left)"
+        )
+        return
+    if p.tier == Tier.U:
+        client.send(
+            f"{prefix}Tier [U] | Calibration: {p.games_played}/5 | W-L: {p.wins}-{p.losses} | Season {season.season_id} ({days_left}d left)",
+            sender="tier",
+        )
+        return
+    streak_part = f" | Streak: {p.streak}" if p.streak >= 2 else ""
+    message = (
+        f"{prefix}Tier [{p.tier}] | Rating: {int(p.rating)} | {p.archetype}"
+        f" | W-L: {p.wins}-{p.losses}{streak_part}"
+        f" | S{season.season_id} ({days_left}d left)"
+    )
+    client.send(message, sender="tier")
+
+
+@on_command(name="/top", aliases=["/lb", "/leaderboard"])
+def show_leaderboard(client: Client) -> None:
+    """shows the top 5 players in the current tier season."""
+    import time
+    from tiers.storage import tier_storage, tiers_enabled
+
+    if not tiers_enabled():
+        client.error("Tier system is currently disabled.")
+        return
+
+    season = tier_storage.get_season_snapshot()
+    days_left = max(0, int((season.ends_at - time.time()) // 86400))
+    top = tier_storage.top_players(limit=5)
+    if not top:
+        client.error(f"No ranked players yet in Season {season.season_id}.")
+        return
+    lines = [f"Top Players — Season {season.season_id} ({days_left}d left)"]
+    for i, p in enumerate(top, start=1):
+        lines.append(f"{i}. [{p.tier}] {p.name} — {int(p.rating)} ({p.archetype})")
+    client.success("\n".join(lines))
 
 
 @on_command(name="/pb", aliases=["/ac", "/id"])

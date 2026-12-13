@@ -1,10 +1,11 @@
 from collections.abc import Sequence
+from typing import Any
 
 import bascenev1
 from bascenev1lib.actor import playerspaz
 
-from server import config
-from stats import attach_rank
+from tiers.engine import attach_tier_badge
+from tiers.tracker import tracker
 
 from . import patch_method
 
@@ -20,5 +21,22 @@ def new_init(
     powerups_expire: bool = True,
 ):
     """modified constructor of PlayerSpaz class."""
-    if config.stats.enable:
-        attach_rank(self, player)
+    attach_tier_badge(self, player)
+
+
+@patch_method(playerspaz.PlayerSpaz, "handlemessage")
+def new_handlemessage(self, msg: Any) -> Any:
+    if isinstance(msg, bascenev1.HitMessage) and tracker.active:
+        victim = self.getplayer(bascenev1.Player)
+        attacker = msg.get_source_player(bascenev1.Player)
+        if victim and attacker:
+            v_sp = getattr(victim, "sessionplayer", None)
+            a_sp = getattr(attacker, "sessionplayer", None)
+            if v_sp and a_sp:
+                tracker.on_hit(
+                    victim_aid=v_sp.get_account_id(),
+                    attacker_aid=a_sp.get_account_id(),
+                    hit_type=str(getattr(msg, "hit_type", "")),
+                    same_team=(victim.team is attacker.team),
+                )
+    return new_handlemessage.original(self, msg)
