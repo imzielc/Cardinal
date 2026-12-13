@@ -795,8 +795,19 @@ class Brackets(Storage):
         match.loser_idx = 1 - team_index
 
         team = match.teams[team_index]
-        team.score = series_length * 4
+        loser = match.teams[1 - team_index]
+        try:
+            import babase
+
+            bo_len = int(babase.app.config.get("Teams Series Length", 15))
+        except Exception:
+            bo_len = int(config.discord.get("teams_series_length", 15))
+        rounds_per_series = max(1, (bo_len - 1) // 2 + 1)
+
+        team.score = series_length * rounds_per_series
         team.series = series_length
+        loser.score = 0
+        loser.series = 0
 
         if match.group_id:
             self.update_gs_match(match=match)
