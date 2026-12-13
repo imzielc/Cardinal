@@ -813,6 +813,9 @@ class TournamentCommands(
             )
             return
 
+        from tournament.waitlist import Waitlist
+
+        Waitlist(brackets.season_id).clear()
         if is_groupstage:
             brackets.send_groupstage_brackets()
             guild = interaction.guild

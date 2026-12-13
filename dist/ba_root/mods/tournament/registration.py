@@ -258,6 +258,7 @@ class Registration(Storage):
             status=TeamStatus.IN_INVITATION if size > 1 else TeamStatus.REGISTERED,
             members=members,
             expires_at=expires_at,
+            created_at=str(int(now)),
         )
         self.commit(db)
 
@@ -477,6 +478,126 @@ class Registration(Storage):
 
     def leave(self, discord_id: str) -> TeamSchema | None:
         return self._remove_member(discord_id, cooldown=False)
+
+    def _is_locked(self) -> bool:
+        from server.enums import TournamentStage
+        from tournament import seasons
+
+        season = seasons.read().get(self.season_id)
+        if season is None:
+            return True
+        return season.stage not in (TournamentStage.NONE, TournamentStage.REGISTRATION)
+
+    def invite_member(
+        self, team_id: str, actor_discord_id: str, target_discord_id: str
+    ) -> tuple[bool, str, TeamSchema | None]:
+        if self._is_locked():
+            return False, "Rosters are locked.", None
+        actor_discord_id = str(actor_discord_id)
+        target_discord_id = str(target_discord_id)
+        team = self.get_team(team_id)
+        if not team:
+            return False, "Team not found.", None
+        if team.captain != actor_discord_id:
+            return False, "Only the team captain can invite members.", None
+        expected = _season_team_size(self.season_id)
+        if expected and len(team.mains) >= expected:
+            return False, "Team roster is already full.", None
+        rem = self.cooldown_remaining(team_id, target_discord_id)
+        if rem > 0:
+            return False, f"Player is on decline cooldown ({int(rem // 60)}m left).", None
+        if not self.add_member(team_id, target_discord_id):
+            return False, "Could not invite player (not linked or already in a team).", None
+        return True, "Member invited.", self.get_team(team_id)
+
+    def kick_member(
+        self, team_id: str, actor_discord_id: str, target_discord_id: str
+    ) -> tuple[bool, str, TeamSchema | None]:
+        if self._is_locked():
+            return False, "Rosters are locked.", None
+        actor_discord_id = str(actor_discord_id)
+        target_discord_id = str(target_discord_id)
+        db = self.read()
+        team = db.teams.get(team_id)
+        if not team:
+            return False, "Team not found.", None
+        if team.captain != actor_discord_id:
+            return False, "Only the team captain can kick members.", None
+        if target_discord_id == actor_discord_id:
+            return False, "Captain cannot kick themselves.", None
+
+        member = next((m for m in team.members if m.discord_id == target_discord_id), None)
+        if member is None:
+            return False, "Player is not on this team.", None
+
+        db.players.pop(target_discord_id, None)
+        if member.account_id:
+            db.players.pop(member.account_id, None)
+
+        team.members = [m for m in team.members if m.discord_id != target_discord_id]
+        if member.role == "main":
+            for m in team.mains:
+                m.accepted = m.discord_id == team.captain
+            team.status = TeamStatus.IN_INVITATION
+            exp = _default_expire_seconds()
+            team.expires_at = time.time() + exp if exp > 0 else 0.0
+        team.reminders_sent = 0
+        team.last_reminded_at = 0.0
+        self.commit(db)
+        return True, "Member kicked.", team
+
+    def transfer_leave(self, discord_id: str) -> tuple[bool, str, TeamSchema | None, bool]:
+        """leaves a team; transfers captaincy if captain leaves with remaining mains,
+        else dissolves. returns (ok, msg, updated_or_old_team, dissolved)."""
+        if self._is_locked():
+            return False, "Rosters are locked.", None, False
+        discord_id = str(discord_id)
+        db = self.read()
+        team_id = db.players.get(discord_id)
+        if not team_id:
+            return False, "You are not on a team.", None, False
+        team = db.teams.get(team_id)
+        if not team:
+            return False, "Team not found.", None, False
+
+        member = next((m for m in team.members if m.discord_id == discord_id), None)
+        if member is None:
+            return False, "You are not on this team.", None, False
+
+        remaining_mains = [m for m in team.mains if m.discord_id != discord_id]
+        if team.captain == discord_id and not remaining_mains:
+            self.delete(team_id)
+            return True, "Team dissolved.", team, True
+
+        db.players.pop(discord_id, None)
+        if member.account_id:
+            db.players.pop(member.account_id, None)
+        team.members = [m for m in team.members if m.discord_id != discord_id]
+
+        if team.captain == discord_id and remaining_mains:
+            team.captain = remaining_mains[0].discord_id
+            remaining_mains[0].accepted = True
+
+        if member.role == "main":
+            team.status = TeamStatus.IN_INVITATION
+        team.reminders_sent = 0
+        team.last_reminded_at = 0.0
+        self.commit(db)
+        return True, "Left the team.", team, False
+
+    def dissolve_team(
+        self, team_id: str, actor_discord_id: str
+    ) -> tuple[bool, str, TeamSchema | None]:
+        if self._is_locked():
+            return False, "Rosters are locked.", None
+        actor_discord_id = str(actor_discord_id)
+        team = self.get_team(team_id)
+        if not team:
+            return False, "Team not found.", None
+        if team.captain != actor_discord_id:
+            return False, "Only the team captain can dissolve the team.", None
+        self.delete(team_id)
+        return True, "Team dissolved.", team
 
     def _remove_member(self, discord_id: str, cooldown: bool) -> TeamSchema | None:
         discord_id = str(discord_id)

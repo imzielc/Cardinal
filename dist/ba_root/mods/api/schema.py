@@ -133,3 +133,44 @@ class TiersResponse:
     ends_at: float = 0.0
     enabled: bool = False
     players: list[PlayerTierSchema] = field(default_factory=list)
+
+
+@dataclass
+class TeamRecordResponse:
+    team_id: str = ""
+    wins: int = 0
+    losses: int = 0
+    matches: list[dict] = field(default_factory=list)
+
+
+@dataclass
+class MyTeamResponse:
+    season_id: str = ""
+    team: dict | None = None
+
+
+@dataclass
+class MyWaitlistResponse:
+    season_id: str = ""
+    entry: dict | None = None
+    position: int | None = None
+
+
+@dataclass
+class TeamCreateRequest:
+    team_name: str = ""
+    invited_member_ids: list[str] = field(default_factory=list)
+
+
+@dataclass
+class TeamMemberRequest:
+    discord_id: str = ""
+
+
+@dataclass
+class TeamMutationResponse:
+    ok: bool = False
+    message: str = ""
+    action: str = ""
+    team: dict | None = None
+    entry: dict | None = None

@@ -6,6 +6,6 @@ from api.registry import attach
 
 
 def register(app: web.Application) -> list[str]:
-    from api.routes import auth, health, private, public
+    from api.routes import auth, health, private, public, teams
 
     return attach(app)

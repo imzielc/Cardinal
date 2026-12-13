@@ -178,6 +178,7 @@ class TeamSchema(BaseSchema):
     role_id: int = 0
     reminders_sent: int = 0
     last_reminded_at: float = 0.0
+    created_at: str = ""
 
     @property
     def mains(self) -> list[MemberSchema]:

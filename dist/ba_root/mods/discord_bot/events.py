@@ -1018,8 +1018,102 @@ async def on_deadline_noshow(bot: commands.Bot, payload: dict) -> None:
         pass
 
 
+async def on_team_created(bot: commands.Bot, payload: dict) -> None:
+    """creates a team thread when a team is registered via the web API."""
+    season_id = str(payload.get("season_id") or "")
+    team_id = str(payload.get("team_id") or "")
+    if not season_id or not team_id:
+        return
+    reg = Registration(season_id)
+    team = reg.get_team(team_id)
+    if not team or team.thread_id:
+        return
+    try:
+        channel_id = int(config.discord.get("brackets_channel_id", 0))
+    except (TypeError, ValueError):
+        channel_id = 0
+    if not channel_id:
+        return
+    try:
+        channel = bot.get_channel(channel_id) or await bot.fetch_channel(channel_id)
+        thread = await channel.create_thread(
+            name=team_id[:95],
+            type=discord.ChannelType.private_thread,
+            invitable=False,
+            auto_archive_duration=1440,
+        )
+        reg.set_thread(team_id, thread.id)
+        for m in team.members:
+            if str(m.discord_id).isdigit():
+                try:
+                    await thread.add_user(discord.Object(id=int(m.discord_id)))
+                except Exception:
+                    pass
+        if len(team.mains) > 1:
+            msg = await thread.send(
+                view=TeamInvitationView(season_id=season_id, team_id=team_id),
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+            reg.set_invitation_message(team_id, msg.id)
+    except Exception:
+        pass
+
+
+async def on_team_dissolved(bot: commands.Bot, payload: dict) -> None:
+    """cleans up team thread and role when a team is dissolved via the web API."""
+    tid = int(payload.get("thread_id") or 0)
+    rid = int(payload.get("role_id") or 0)
+    if tid:
+        await _delete_thread(bot, tid)
+    if rid and bot.guilds:
+        try:
+            role = bot.guilds[0].get_role(rid)
+            if role:
+                await role.delete(reason="Team dissolved")
+        except Exception:
+            pass
+
+
+async def _on_member_removed(bot: commands.Bot, payload: dict, reason: str) -> None:
+    season_id = str(payload.get("season_id") or "")
+    team_id = str(payload.get("team_id") or "")
+    did = str(payload.get("discord_id") or "")
+    if not season_id or not team_id or not did.isdigit():
+        return
+    team = Registration(season_id).get_team(team_id)
+    if not team:
+        return
+    if team.thread_id:
+        try:
+            thread = bot.get_channel(team.thread_id) or await bot.fetch_channel(team.thread_id)
+            await thread.remove_user(discord.Object(id=int(did)))
+            await thread.send(f"<@{did}> {reason}.", allowed_mentions=discord.AllowedMentions.none())
+        except Exception:
+            pass
+    if team.role_id and bot.guilds:
+        try:
+            member = bot.guilds[0].get_member(int(did))
+            role = bot.guilds[0].get_role(team.role_id)
+            if member and role:
+                await member.remove_roles(role)
+        except Exception:
+            pass
+
+
+async def on_member_left(bot: commands.Bot, payload: dict) -> None:
+    await _on_member_removed(bot, payload, "left the team")
+
+
+async def on_member_kicked(bot: commands.Bot, payload: dict) -> None:
+    await _on_member_removed(bot, payload, "was removed by the captain")
+
+
 HANDLERS = {
     "team_verified": on_team_verified,
+    "team_created": on_team_created,
+    "team_dissolved": on_team_dissolved,
+    "member_left": on_member_left,
+    "member_kicked": on_member_kicked,
     "round_started": _locked_round_started,
     "match_ended": on_match_ended,
     "tournament_completed": on_tournament_completed,

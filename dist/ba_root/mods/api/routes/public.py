@@ -28,6 +28,7 @@ from api.schema import (
     HallOfFameResponse,
     RoundsResponse,
     SeasonDetailResponse,
+    TeamRecordResponse,
     TiersResponse,
 )
 
@@ -321,3 +322,64 @@ async def tier_player(request: web.Request) -> web.Response:
     if player is None:
         raise web.HTTPNotFound(reason="No tier record for this account.")
     return web.json_response(player.to_dict())
+
+
+@route("GET", "/v1/seasons/{season_id}/teams/{team_id}", response=TeamSchema)
+async def season_team_detail(request: web.Request) -> web.Response:
+    """Single team detail in a season (private fields redacted)."""
+    sid = _resolve(request.match_info["season_id"])
+    team_id = request.match_info["team_id"]
+    team = Registration(sid).get_team(team_id)
+    if team is None:
+        raise web.HTTPNotFound(reason="Team not found.")
+    return web.json_response(team.to_public())
+
+
+@route("GET", "/v1/seasons/{season_id}/teams/{team_id}/record", response=TeamRecordResponse)
+async def season_team_record(request: web.Request) -> web.Response:
+    """W/L record across completed matches for a team in a season."""
+    from server.enums import Status
+    from tournament import stages
+
+    sid = _resolve(request.match_info["season_id"])
+    team_id = request.match_info["team_id"]
+    brackets = Brackets(sid)
+    wins = 0
+    losses = 0
+    history: list[dict] = []
+
+    def _scan(matches_iter) -> None:
+        nonlocal wins, losses
+        for m in matches_iter:
+            if m.is_bye or m.status != Status.COMPLETED or m.winner_idx is None:
+                continue
+            names = [t.name for t in m.teams]
+            if team_id not in names:
+                continue
+            won = m.teams[m.winner_idx].name == team_id
+            if won:
+                wins += 1
+            else:
+                losses += 1
+            history.append({
+                "key": stages.match_key(m) if m.bracket else f"{m.group_id}-{m.round_id}-{m.match_id}",
+                "opponent": next((n for n in names if n != team_id), ""),
+                "won": won,
+                "series": [t.series for t in m.teams],
+                "score": [t.score for t in m.teams],
+            })
+
+    try:
+        _scan(stages.all_matches(brackets.read_stage()))
+    except Exception:
+        pass
+    try:
+        gs = brackets.read_gs()
+        for g in gs.groups.values():
+            for r in g.rounds.values():
+                _scan(r.matches.values())
+    except Exception:
+        pass
+
+    resp = TeamRecordResponse(team_id=team_id, wins=wins, losses=losses, matches=history)
+    return web.json_response(resp.to_dict())
