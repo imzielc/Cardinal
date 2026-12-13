@@ -43,5 +43,5 @@ def new_submit_kill(self, showpoints: bool = True) -> None:
     new_submit_kill.original(self, showpoints=showpoints)
     if tracker.active and self._multi_kill_count == 2:
         sp = self._sessionplayer
-        if sp is not None and sp.activityplayer is not None:
+        if sp and sp.activityplayer is not None:
             tracker.on_multi_kill(sp.activityplayer)

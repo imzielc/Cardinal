@@ -87,7 +87,8 @@ def control_message(msg: str, client_id: int) -> str | None:
     if client and msg:
         if not client.authenticity:
             auth_code = client.get_auth_code()
-            if not client.verify_auth_code(msg.split()[0]):
+            parts = msg.split()
+            if not parts or not client.verify_auth_code(parts[0]):
                 client.error(
                     f"Your auth code is: {auth_code}\nPlease enter in chat to verify."
                 )

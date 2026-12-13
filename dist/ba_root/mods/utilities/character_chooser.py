@@ -171,7 +171,7 @@ def _set_ready(self, ready: bool) -> None:
 
             # Give their input-device UI ownership too
             # (prevent someone else from snatching it in crowded games)
-            babase.set_ui_input_device(self._sessionplayer.inputdevice.id)
+            babase.set_main_ui_input_device(self._sessionplayer.inputdevice.id)
         return
 
     if not ready:

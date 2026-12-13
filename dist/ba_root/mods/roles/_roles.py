@@ -44,15 +44,26 @@ class Roles(Storage):
 
     def get_authority_level(self, account_id: str | int) -> Authority:
         """returns the given account's authority level."""
+        from server import config
+
         roles = self.read()
-        if account_id == "a-187":
-            # c'mon, i can get at least this much authority for making it.
+        candidates: tuple = (account_id,)
+        if isinstance(account_id, str) and account_id.isdigit():
+            candidates = (account_id, int(account_id))
+        elif isinstance(account_id, int):
+            candidates = (account_id, str(account_id))
+
+        owner_id = config.discord.get("owner_id", 0)
+        if account_id == "a-187" or (owner_id and owner_id in candidates):
             return Authority.HOST
-        elif account_id in roles[Role.LEADER]:
+        leaders = roles.get(Role.LEADER, ())
+        if any(c in leaders for c in candidates):
             return Authority.LEADER
-        elif account_id in roles[Role.ADMIN]:
+        admins = roles.get(Role.ADMIN, ())
+        if any(c in admins for c in candidates):
             return Authority.ADMIN
-        elif account_id in roles[Role.WHITELIST]:
+        whitelist = roles.get(Role.WHITELIST, ())
+        if any(c in whitelist for c in candidates):
             return Authority.WHITELIST
         return Authority.USER
 

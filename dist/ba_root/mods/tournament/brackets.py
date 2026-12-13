@@ -192,13 +192,13 @@ class Brackets(Storage):
         """generates the group stage brackets."""
         teams_count = len(teams)
         groups_count = (teams_count & -teams_count)
+        if groups_count == teams_count:
+            self.generate_main_stage(teams=teams)
+            return False
         if teams_count < groups_count * 5:
             groups_count = groups_count // 2
 
         assert groups_count >= 4
-        if groups_count == teams_count:
-            self.generate_main_stage(teams=teams)
-            return
 
         groups = {}
         main_stage_capacity = 1 << (teams_count.bit_length() - 1)
@@ -420,6 +420,8 @@ class Brackets(Storage):
             slot.score, slot.series = played.score, played.series
         stored.winner_idx, stored.loser_idx = match.winner_idx, match.loser_idx
         stored.last_scores = match.last_scores
+        stored.mvp = match.mvp
+        stored.box_score = match.box_score
         stored.bench_activations = {}
         stored.status = Status.COMPLETED
         match.status = Status.COMPLETED
@@ -442,13 +444,25 @@ class Brackets(Storage):
             self._try_queue_transition(old_rounds)
 
     def save_match(self, match: MatchSchema) -> None:
-        """saves the progress (scores) of a match that is still being played."""
+        """saves the progress (scores, deadline) of a match that is still being played."""
+        if match.group_id:
+            gs = self.read_gs()
+            stored = gs.groups[match.group_id].rounds[match.round_id].matches[match.match_id]
+            for slot, played in zip(stored.teams, match.teams):
+                slot.score, slot.series = played.score, played.series
+            stored.last_scores = match.last_scores
+            stored.deadline_at = match.deadline_at
+            stored.deadline_notified = match.deadline_notified
+            self.commit_gs(gs)
+            return
         stage = self.read_stage()
         before = self.snapshot(stage)
         stored = stage[match.bracket][match.round_id].matches[match.match_id]
         for slot, played in zip(stored.teams, match.teams):
             slot.score, slot.series = played.score, played.series
         stored.last_scores = match.last_scores
+        stored.deadline_at = match.deadline_at
+        stored.deadline_notified = match.deadline_notified
         self.commit_stage(stage, before)
 
     def save_bench_state(self, match: MatchSchema) -> None:
@@ -686,14 +700,15 @@ class Brackets(Storage):
                 loser_idx = 1 - winner_idx
                 winner_name = match.teams[winner_idx].name
                 loser_name = match.teams[loser_idx].name
-                self.give_win_by_key(key, winner_idx)
-                send_event(
-                    "deadline_walkover",
-                    season_id=self.season_id,
-                    key=key,
-                    winner=winner_name,
-                    loser=loser_name,
-                )
+                ok, _, _ = self.give_win_by_key(key, winner_idx + 1)
+                if ok:
+                    send_event(
+                        "deadline_walkover",
+                        season_id=self.season_id,
+                        key=key,
+                        winner=winner_name,
+                        loser=loser_name,
+                    )
             elif not t_ready[0] and not t_ready[1] and not match.deadline_notified:
                 match.deadline_notified = True
                 self.save_match(match)

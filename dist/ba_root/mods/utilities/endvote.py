@@ -38,8 +38,8 @@ class EndVote:
             EndVote.relaxation = monotonic() + 60
 
     @staticmethod
-    def end_game() -> None:
-        """Ends the vote and ends the game."""
+    def end_game() -> bool:
+        """Ends the vote and ends the game. returns True if end_game succeeded."""
         EndVote.end()
         from bascenev1 import get_foreground_host_activity
 
@@ -47,8 +47,9 @@ class EndVote:
             activity = get_foreground_host_activity()
             with activity.context:
                 activity.end_game()
-        except:
-            pass
+            return True
+        except Exception:
+            return False
 
     @staticmethod
     def set_min_votes(players_count: int) -> None:
@@ -59,6 +60,8 @@ class EndVote:
     def handle_vote(message: str, client_id: int) -> None:
         """handles if there is a endvote to start or vote for in the messages."""
         client = fetch_client(client_id)
+        if client is None:
+            return
         if message.lower() == "?end":
             from bascenev1 import get_game_roster
             players_count = len(get_game_roster()) - 1
@@ -86,8 +89,8 @@ class EndVote:
             if EndVote.is_started():
                 if EndVote.vote(client.account_id):
                     if EndVote.votes >= EndVote.min_votes:
-                        EndVote.end_game()
-                        utils.send("End vote passed, ending the game!")
+                        if EndVote.end_game():
+                            utils.send("End vote passed, ending the game!")
                         return
                     utils.send(
                         f"{client.name} voted for end, votes remaining: {EndVote.min_votes - EndVote.votes}"

@@ -18,5 +18,7 @@ def powerup_distribution() -> Sequence[tuple[str, int]]:
 def powerupbox_init(self, *args, **kwargs):
     if not config.powerups.enable:
         super(PowerupBox, self).__init__()
+        self.node = None
+        self._powersgiven = False
         return
     return powerupbox_init.original(self, *args, **kwargs)

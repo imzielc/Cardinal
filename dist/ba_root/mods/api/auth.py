@@ -39,7 +39,7 @@ def verify_secret_code(input_code: str, stored: str) -> bool:
     """constant-time compare of the submitted code against the config value."""
     if not stored or not input_code:
         return False
-    return secrets.compare_digest(input_code, stored)
+    return secrets.compare_digest(input_code.encode("utf-8"), stored.encode("utf-8"))
 
 
 def issue_jwt(
@@ -79,7 +79,7 @@ def is_master_token(token: str) -> bool:
     master = str(config.api.get("master_token") or "")
     if not master:
         return False
-    return secrets.compare_digest(token, master)
+    return secrets.compare_digest(token.encode("utf-8"), master.encode("utf-8"))
 
 
 def require_admin(request):

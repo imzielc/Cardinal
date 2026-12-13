@@ -312,6 +312,41 @@ class Registration(Storage):
         self.commit(db)
         return True
 
+    def swap_member(
+        self, team_id: str, out_discord_id: str, in_discord_id: str, new_account_id: str
+    ) -> bool:
+        out_discord_id = str(out_discord_id)
+        in_discord_id = str(in_discord_id)
+        db = self.read()
+        team = db.teams.get(team_id)
+        if not team:
+            return False
+
+        member = next((m for m in team.mains if m.discord_id == out_discord_id), None)
+        if member is None:
+            return False
+
+        if member.account_id and db.players.get(member.account_id) == team_id:
+            del db.players[member.account_id]
+        if db.players.get(out_discord_id) == team_id:
+            del db.players[out_discord_id]
+
+        db.players[in_discord_id] = team_id
+        db.players[new_account_id] = team_id
+        if team.captain == out_discord_id:
+            team.captain = in_discord_id
+
+        member.discord_id = in_discord_id
+        member.account_id = new_account_id
+        member.device_uuid = ""
+        member.uuid_history = []
+        member.pending_uuid = ""
+        member.pending_at = 0.0
+        member.last_rejected_uuid = ""
+
+        self.commit(db)
+        return True
+
     def add_member(self, team_id: str, discord_id: str) -> bool:
         discord_id = str(discord_id)
         if self.is_registered(discord_id):
@@ -483,7 +518,7 @@ class Registration(Storage):
         from server.enums import TournamentStage
         from tournament import seasons
 
-        season = seasons.read().get(self.season_id)
+        season = seasons.get_season(self.season_id)
         if season is None:
             return True
         return season.stage not in (TournamentStage.NONE, TournamentStage.REGISTRATION)

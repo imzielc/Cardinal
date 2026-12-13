@@ -421,26 +421,26 @@ class Manager:
 
         return (True, "silent", "")
 
-    def _apply_uuid_action(self, reg: Registration, member, uuid: str, action: str, match_id: str) -> None:
+    def _apply_uuid_action(self, reg: Registration, db, member, uuid: str, action: str, match_id: str) -> None:
         now = time.time()
         if action == "baseline":
             member.device_uuid = uuid
             member.uuid_history = [uuid]
-            reg.commit(reg.read())
+            reg.commit(db)
             return
         if action in ("canonical", "returning"):
             return
         if action == "silent":
             if uuid not in member.uuid_history:
                 member.uuid_history.append(uuid)
-            reg.commit(reg.read())
+            reg.commit(db)
             return
         if action == "flagged":
             if uuid not in member.uuid_history:
                 member.uuid_history.append(uuid)
             member.pending_uuid = uuid
             member.pending_at = now
-            reg.commit(reg.read())
+            reg.commit(db)
             team_name = self.players.get(member.account_id, [match_id, ""])[1]
             send_event(
                 "uuid_flagged",
@@ -456,11 +456,14 @@ class Manager:
             )
             return
         if action in ("blocked", "expired_pending"):
+            already_pending = member.pending_uuid == uuid
             if uuid not in member.uuid_history:
                 member.uuid_history.append(uuid)
             member.pending_uuid = uuid
             member.pending_at = now
-            reg.commit(reg.read())
+            reg.commit(db)
+            if already_pending:
+                return
             team_name = self.players.get(member.account_id, [match_id, ""])[1]
             send_event(
                 "uuid_flagged",
@@ -568,9 +571,11 @@ class Manager:
 
         allowed, action, message = self._uuid_check(member, uuid)
         if not allowed:
+            if action in ("blocked", "expired_pending"):
+                self._apply_uuid_action(reg, db, member, uuid, action, match_id)
             return {"status": "error", "message": message}
 
-        self._apply_uuid_action(reg, member, uuid, action, match_id)
+        self._apply_uuid_action(reg, db, member, uuid, action, match_id)
 
         self.ready_players[match_id].add(account_id)
         snapshot = self._readiness_snapshot(match_id)
@@ -744,6 +749,8 @@ class Manager:
         self.end_tournament_session()
 
     def start_tournament_session(self) -> None:
+        if not self.active_match or not self.brackets:
+            return
         os.environ["TOURNAMENT_MATCH"] = self.season_id
         match_stats.begin_match(self.active_match.key)
         self.brackets.announce_match_start(self.active_match.match)

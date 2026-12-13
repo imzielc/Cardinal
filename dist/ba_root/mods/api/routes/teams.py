@@ -43,6 +43,8 @@ def _resolve(season_id: str) -> str:
         if not int(sid):
             raise web.HTTPNotFound(reason="No active season.")
         return sid
+    if seasons.get_season(season_id) is None:
+        raise web.HTTPNotFound(reason="No such season.")
     return season_id
 
 
@@ -103,9 +105,14 @@ async def create_team(request: web.Request) -> web.Response:
         body = await request.json()
     except Exception:
         return _err("Invalid JSON body.")
+    if not isinstance(body, dict):
+        return _err("Invalid JSON body.")
 
     team_name = str(body.get("team_name") or "").strip()
-    invited = [str(x) for x in (body.get("invited_member_ids") or [])]
+    raw_invited = body.get("invited_member_ids") or []
+    if not isinstance(raw_invited, list):
+        return _err("invited_member_ids must be a list.")
+    invited = [str(x) for x in raw_invited]
     if not team_name:
         return _err("team_name is required.")
 
@@ -118,7 +125,7 @@ async def create_team(request: web.Request) -> web.Response:
             return _err("Could not register team (check links, team size, or existing team).")
         team = reg.get_team(team_name)
         send_event("team_created", season_id=sid, team_id=team_name)
-        audit(actor=_actor(request), action="team_create", season_id=sid, team_id=team_name)
+        audit.log(_actor(request), "team_create", {"season_id": sid, "team_id": team_name})
         return web.json_response(
             TeamMutationResponse(
                 ok=True,
@@ -132,7 +139,7 @@ async def create_team(request: web.Request) -> web.Response:
         ok, msg, entry = Waitlist(sid).add_strict(did, team_name, invited)
         if not ok:
             return _err(msg)
-        audit(actor=_actor(request), action="waitlist_add", season_id=sid, team_id=team_name)
+        audit.log(_actor(request), "waitlist_add", {"season_id": sid, "team_id": team_name})
         return web.json_response(
             TeamMutationResponse(
                 ok=True,
@@ -166,7 +173,7 @@ async def accept_invite(request: web.Request) -> web.Response:
     if not res:
         return _err("Could not accept invitation.")
     updated = reg.get_team(team_id)
-    audit(actor=_actor(request), action="team_accept", season_id=sid, team_id=team_id)
+    audit.log(_actor(request), "team_accept", {"season_id": sid, "team_id": team_id})
     return web.json_response(
         TeamMutationResponse(
             ok=True,
@@ -196,7 +203,7 @@ async def decline_invite(request: web.Request) -> web.Response:
     if updated is None:
         return _err("Cannot decline (already registered or captain).")
     send_event("member_left", season_id=sid, team_id=team_id, discord_id=did)
-    audit(actor=_actor(request), action="team_decline", season_id=sid, team_id=team_id)
+    audit.log(_actor(request), "team_decline", {"season_id": sid, "team_id": team_id})
     return web.json_response(
         TeamMutationResponse(
             ok=True,
@@ -229,7 +236,7 @@ async def leave_team(request: web.Request) -> web.Response:
         send_event("team_dissolved", season_id=sid, team_id=team_id, role_id=updated.role_id if updated else 0, thread_id=updated.thread_id if updated else 0)
     else:
         send_event("member_left", season_id=sid, team_id=team_id, discord_id=did)
-    audit(actor=_actor(request), action="team_leave", season_id=sid, team_id=team_id)
+    audit.log(_actor(request), "team_leave", {"season_id": sid, "team_id": team_id})
     return web.json_response(
         TeamMutationResponse(
             ok=True,
@@ -261,7 +268,7 @@ async def dissolve_team(request: web.Request) -> web.Response:
         role_id=old_team.role_id if old_team else 0,
         thread_id=old_team.thread_id if old_team else 0,
     )
-    audit(actor=_actor(request), action="team_dissolve", season_id=sid, team_id=team_id)
+    audit.log(_actor(request), "team_dissolve", {"season_id": sid, "team_id": team_id})
     return web.json_response(
         TeamMutationResponse(ok=True, message=msg, action="dissolved").to_dict()
     )
@@ -283,13 +290,15 @@ async def invite_member(request: web.Request) -> web.Response:
         body = await request.json()
     except Exception:
         return _err("Invalid JSON body.")
+    if not isinstance(body, dict):
+        return _err("Invalid JSON body.")
     target = str(body.get("discord_id") or "").strip()
     if not target:
         return _err("discord_id is required.")
     ok, msg, updated = Registration(sid).invite_member(team_id, did, target)
     if not ok:
         return _err(msg)
-    audit(actor=_actor(request), action="team_invite", season_id=sid, team_id=team_id, target=target)
+    audit.log(_actor(request), "team_invite", {"season_id": sid, "team_id": team_id, "target": target})
     return web.json_response(
         TeamMutationResponse(
             ok=True,
@@ -316,6 +325,8 @@ async def kick_member(request: web.Request) -> web.Response:
         body = await request.json()
     except Exception:
         return _err("Invalid JSON body.")
+    if not isinstance(body, dict):
+        return _err("Invalid JSON body.")
     target = str(body.get("discord_id") or "").strip()
     if not target:
         return _err("discord_id is required.")
@@ -323,7 +334,7 @@ async def kick_member(request: web.Request) -> web.Response:
     if not ok:
         return _err(msg)
     send_event("member_kicked", season_id=sid, team_id=team_id, discord_id=target)
-    audit(actor=_actor(request), action="team_kick", season_id=sid, team_id=team_id, target=target)
+    audit.log(_actor(request), "team_kick", {"season_id": sid, "team_id": team_id, "target": target})
     return web.json_response(
         TeamMutationResponse(
             ok=True,
@@ -346,7 +357,7 @@ async def leave_waitlist(request: web.Request) -> web.Response:
     sid = _resolve(request.match_info["season_id"])
     if not Waitlist(sid).remove(did):
         return _err("You are not on the waitlist as captain.", 404)
-    audit(actor=_actor(request), action="waitlist_remove", season_id=sid)
+    audit.log(_actor(request), "waitlist_remove", {"season_id": sid})
     return web.json_response(
         TeamMutationResponse(ok=True, message="Removed from waitlist.", action="unwaitlisted").to_dict()
     )

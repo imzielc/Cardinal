@@ -27,6 +27,10 @@ class Auth(Storage):
 
         # exists, we need to check for deletion time.
         data = self.read()
+        if "deletion" not in data:
+            data = {"deletion": future_deletion.isoformat(), "authentic": []}
+            self.commit(data)
+            return
         deletion = datetime.fromisoformat(data["deletion"])
         if today >= deletion:
             # your time has come, HAHWHSHAHAHA.

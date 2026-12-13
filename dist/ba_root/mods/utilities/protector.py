@@ -19,16 +19,14 @@ class Protector:
     def __init__(self):
         self.afk_time = 20  # seconds, + 10 will be added in code.
         self.lobby = {}
-        # delay to get a valid session..
+        # delay to get a valid session, then run in app context so session switches don't kill it
         self.runner_loop_timer = bascenev1.AppTimer(3, self.check_context)
 
     def check_context(self):
-        session = bascenev1.get_foreground_host_session()
-        if session:
-            with session.context:
-                self.runner_loop_timer = bascenev1.timer(
-                    1, babase.CallStrict(self.runner_loop), repeat=True
-                )
+        with babase.ContextRef.empty():
+            self.runner_loop_timer = bascenev1.AppTimer(
+                1, babase.CallStrict(self.runner_loop), repeat=True
+            )
 
     def runner_loop(self):
         """this is the runner loop that protects everything.."""
@@ -52,6 +50,10 @@ class Protector:
 
     def handle_lobby_afk(self, clients: list[Client]):
         """handles afk lobby players.."""
+        active_ids = {c.client_id for c in clients}
+        for stale in list(self.lobby.keys()):
+            if stale not in active_ids:
+                del self.lobby[stale]
         for client in clients:
             # lobby afk
             client_id = client.client_id

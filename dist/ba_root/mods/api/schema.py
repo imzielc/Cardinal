@@ -4,38 +4,38 @@ from dataclasses import dataclass, field
 
 from server.enums import SeriesType, TournamentMode, TournamentStage, TournamentType
 from tiers.schema import PlayerTierSchema
-from tournament.schema import PlacementSchema, RoundSchema
+from tournament.schema import BaseSchema, PlacementSchema, RoundSchema
 
 
 @dataclass
-class HealthResponse:
+class HealthResponse(BaseSchema):
     status: str = ""
     public_url: str = ""
 
 
 @dataclass
-class LoginRequest:
+class LoginRequest(BaseSchema):
     secret_code: str = ""
 
 
 @dataclass
-class LoginResponse:
+class LoginResponse(BaseSchema):
     token: str = ""
     kind: str = ""
 
 
 @dataclass
-class OkResponse:
+class OkResponse(BaseSchema):
     ok: bool = False
 
 
 @dataclass
-class DiscordUrlResponse:
+class DiscordUrlResponse(BaseSchema):
     url: str = ""
 
 
 @dataclass
-class WhoAmIResponse:
+class WhoAmIResponse(BaseSchema):
     logged_in: bool = False
     kind: str = ""
     is_admin: bool = False
@@ -47,14 +47,14 @@ class WhoAmIResponse:
 
 
 @dataclass
-class LinkRequestResponse:
+class LinkRequestResponse(BaseSchema):
     code: str = ""
     expires_at: float = 0.0
     instruction: str = ""
 
 
 @dataclass
-class RefreshResponse:
+class RefreshResponse(BaseSchema):
     token: str = ""
     kind: str = ""
     is_admin: bool = False
@@ -62,7 +62,7 @@ class RefreshResponse:
 
 
 @dataclass
-class SeasonDetailResponse:
+class SeasonDetailResponse(BaseSchema):
     """response for GET /v1/seasons/{season_id}"""
     season_id: str = ""
     series: SeriesType = SeriesType.BO3
@@ -80,7 +80,7 @@ class SeasonDetailResponse:
 
 
 @dataclass
-class HallOfFameEntry:
+class HallOfFameEntry(BaseSchema):
     season_id: str = ""
     series: SeriesType = SeriesType.BO3
     type: TournamentType = TournamentType.SOLO
@@ -93,12 +93,12 @@ class HallOfFameEntry:
 
 
 @dataclass
-class HallOfFameResponse:
+class HallOfFameResponse(BaseSchema):
     entries: list[HallOfFameEntry] = field(default_factory=list)
 
 
 @dataclass
-class RoundsResponse:
+class RoundsResponse(BaseSchema):
     season_id: str = ""
     mode: str = ""
     started: bool = False
@@ -109,25 +109,25 @@ class RoundsResponse:
 
 
 @dataclass
-class LinksResponse:
+class LinksResponse(BaseSchema):
     links: dict[str, str] = field(default_factory=dict)
     pending_codes: int = 0
 
 
 @dataclass
-class WinResponse:
+class WinResponse(BaseSchema):
     ok: bool = False
     message: str = ""
     match: dict | None = None
 
 
 @dataclass
-class UuidUpdateRequest:
+class UuidUpdateRequest(BaseSchema):
     uuid: str = ""
 
 
 @dataclass
-class TiersResponse:
+class TiersResponse(BaseSchema):
     season_id: str = ""
     started_at: float = 0.0
     ends_at: float = 0.0
@@ -136,7 +136,7 @@ class TiersResponse:
 
 
 @dataclass
-class TeamRecordResponse:
+class TeamRecordResponse(BaseSchema):
     team_id: str = ""
     wins: int = 0
     losses: int = 0
@@ -144,31 +144,31 @@ class TeamRecordResponse:
 
 
 @dataclass
-class MyTeamResponse:
+class MyTeamResponse(BaseSchema):
     season_id: str = ""
     team: dict | None = None
 
 
 @dataclass
-class MyWaitlistResponse:
+class MyWaitlistResponse(BaseSchema):
     season_id: str = ""
     entry: dict | None = None
     position: int | None = None
 
 
 @dataclass
-class TeamCreateRequest:
+class TeamCreateRequest(BaseSchema):
     team_name: str = ""
     invited_member_ids: list[str] = field(default_factory=list)
 
 
 @dataclass
-class TeamMemberRequest:
+class TeamMemberRequest(BaseSchema):
     discord_id: str = ""
 
 
 @dataclass
-class TeamMutationResponse:
+class TeamMutationResponse(BaseSchema):
     ok: bool = False
     message: str = ""
     action: str = ""

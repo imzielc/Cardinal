@@ -23,7 +23,7 @@ def list(client: Client):
                 player.getname(True, True), player.inputdevice.client_id, index
             )
     for i in bascenev1.get_game_roster()[1:]:
-        if str(i["client_id"]) not in listed:
+        if i["client_id"] not in listed:
             string += heads.format(i["display_string"], i["client_id"], "<in lobby>")
     client.success(string)
 
@@ -90,16 +90,22 @@ def show_leaderboard(client: Client) -> None:
     client.success("\n".join(lines))
 
 
-@on_command(name="/pb", aliases=["/ac", "/id"])
-def show_account_id(client: Client, target: Client):
+@on_command(name="/pb", aliases=["/ac", "/id"], usage="/pb [client id]")
+def show_account_id(client: Client, args: list[str]):
     """Shows the client's or target's account ID."""
-    target = target or client
+    target = fetch_client(args[0]) if args else client
+    if target is None:
+        client.error("No client with that id. Use /list to see the ids.")
+        return
     client.send(target.account_id, sender=f"{target.name}'s ID")
 
 
 @on_command(name="/pm", aliases=["/dm"], usage="/pm <client id> <message>")
 def private_message(client: Client, target: Client, message: str):
     """Sends a private message to target client."""
+    if target is None:
+        client.error("No client with that id. Use /list to see the ids.")
+        return
     name = f"{client.name} (pvt)"
     target.send(message, sender=name)
     client.send(message, sender=name)
@@ -147,20 +153,30 @@ def character(client: Client, args: list[str]):
         client.send("Type /character <index> to change your character.")
         return
 
-    new_character = characters[int(args[0])-1]
-    sessionplayers = bascenev1.get_foreground_host_session().sessionplayers
-    for player in sessionplayers:
+    idx = int(args[0])
+    if idx < 1 or idx > len(characters):
+        client.error(f"Choose a number between 1 and {len(characters)}.")
+        return
+    new_character = characters[idx - 1]
+    session = bascenev1.get_foreground_host_session()
+    if session is None:
+        return
+    for player in session.sessionplayers:
         if player.inputdevice.client_id == client.client_id:
             # set in session (for as long as the session goes on.)
             player.setdata(player.sessionteam, new_character, player.color, player.highlight)
-            # set in activity (for as long as this gameactivity is active, this makes sure the character is changed even after respawn.)
-            player.activityplayer.character = new_character
+            activityplayer = getattr(player, "activityplayer", None)
+            if activityplayer is None:
+                return
+            activityplayer.character = new_character
+            actor = getattr(activityplayer, "actor", None)
+            if actor is None or not getattr(actor, "node", None):
+                return
             # set in player spaz node for instant change.
             with bascenev1.get_foreground_host_activity().context:
                 appearances = bascenev1.app.classic.spaz_appearances
                 appearance = appearances[new_character]
-                activityplayer = player.activityplayer
-                node = activityplayer.actor.node
+                node = actor.node
                 node.color_texture = bascenev1.gettexture(appearance.color_texture)
                 node.color_mask_texture = bascenev1.gettexture(appearance.color_mask_texture)
                 node.head_mesh = bascenev1.getmesh(appearance.head_mesh)

@@ -165,9 +165,12 @@ class RoundTracker:
             if activity is not None:
                 self._check_clutch(killer, activity, k_ev)
 
-        elif is_edge_death and held_by is not None and held_by.team is not victim.team:
+        elif is_edge_death and held_by and held_by.team is not victim.team:
             # edge throw where killer wasn't attributed by engine
-            h_sp = getattr(held_by, "sessionplayer", None)
+            try:
+                h_sp = held_by.sessionplayer
+            except Exception:
+                h_sp = None
             if h_sp:
                 h_aid = h_sp.get_account_id()
                 if h_aid:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import math
+import time
 
 import discord
 from discord import Interaction, app_commands
@@ -46,6 +47,7 @@ class TournamentCommands(
 ):
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
+        self._report_cooldowns: dict = {}
         super().__init__()
 
     async def _get_thread(self, thread_id: int):

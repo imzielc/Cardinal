@@ -72,7 +72,7 @@ class Client:
 
     def verify_auth_code(self, code: str) -> bool:
         """verifies the entered code to auth code."""
-        if Client.__auth_codes[self.account_id] == code:
+        if Client.__auth_codes.get(self.account_id) == code:
             return self.authenticate()
         return False
 

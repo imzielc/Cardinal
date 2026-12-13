@@ -56,6 +56,8 @@ async def login(request: web.Request) -> web.Response:
         body = await request.json()
     except Exception:
         return web.json_response({"error": "invalid_json"}, status=400)
+    if not isinstance(body, dict):
+        return web.json_response({"error": "invalid_json"}, status=400)
 
     code = str(body.get("secret_code") or "")
     if not code:
@@ -76,12 +78,15 @@ async def login(request: web.Request) -> web.Response:
 async def logout(request: web.Request) -> web.Response:
     """Revokes the caller's JWT."""
     auth = request.get("auth")
-    if auth and auth.get("jti"):
+    if auth is None:
+        raise web.HTTPUnauthorized(reason="Authentication required.")
+    if auth.get("jti"):
         exp = int(time.time() + auth_lib.JWT_TTL_SECONDS)
         revoked.revoke(auth["jti"], exp)
     resp = OkResponse(ok=True)
     response = web.json_response(resp.to_dict())
-    response.del_cookie("admin_session")
+    domain = str(config.api.get("cookie_domain") or "")
+    response.del_cookie("admin_session", path="/", domain=domain or None)
     return response
 
 
@@ -239,6 +244,8 @@ async def link_request(request: web.Request) -> web.Response:
 async def refresh(request: web.Request) -> web.Response:
     """Re-checks the caller's admin status and re-issues their JWT."""
     auth = request.get("auth")
+    if auth is None:
+        raise web.HTTPUnauthorized(reason="Authentication required.")
     if auth.get("kind") != "discord":
         return web.json_response(
             {

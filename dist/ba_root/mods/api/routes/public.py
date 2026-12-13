@@ -46,6 +46,8 @@ def _resolve(season_id: str) -> str:
         if not int(sid):
             raise web.HTTPNotFound(reason="No active season.")
         return sid
+    if seasons_storage.get_season(season_id) is None:
+        raise web.HTTPNotFound(reason="No such season.")
     return season_id
 
 
@@ -173,7 +175,7 @@ async def season_teams(request: web.Request) -> web.Response:
     reg = Registration(sid).read()
     auth = request.get("auth")
     return web.json_response([
-        t.to_dict() if auth is not None else t.to_public()
+        t.to_dict() if auth and auth.get("is_admin") else t.to_public()
         for t in reg.teams.values()
     ])
 
@@ -243,6 +245,8 @@ async def season_group_stage(request: web.Request) -> web.Response:
     try:
         gs = Brackets(sid).read_gs()
     except Exception:
+        raise web.HTTPNotFound(reason="No group stage for this season.")
+    if not gs.groups:
         raise web.HTTPNotFound(reason="No group stage for this season.")
     return web.json_response(gs.to_dict())
 

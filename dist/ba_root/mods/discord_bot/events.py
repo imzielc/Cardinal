@@ -942,8 +942,8 @@ async def on_swap_vote_closed(bot: commands.Bot, payload: dict) -> None:
     no = sum(1 for v in vote.votes.values() if v == "no")
 
     if outcome == "PASSED":
-        Registration(season_id).change_account_id(
-            vote.team_id, vote.out_discord_id, vote.in_account_id
+        Registration(season_id).swap_member(
+            vote.team_id, vote.out_discord_id, vote.in_discord_id, vote.in_account_id
         )
 
     try:
@@ -1108,12 +1108,42 @@ async def on_member_kicked(bot: commands.Bot, payload: dict) -> None:
     await _on_member_removed(bot, payload, "was removed by the captain")
 
 
+async def on_uuid_flagged(bot: commands.Bot, payload: dict) -> None:
+    """notifies staff when a player's device uuid is flagged or blocked on /ready."""
+    try:
+        channel_id = int(config.discord.get("staff_channel_id", 0))
+    except (TypeError, ValueError):
+        channel_id = 0
+    if not channel_id:
+        return
+    did = payload.get("discord_id") or ""
+    aid = payload.get("account_id") or ""
+    team = payload.get("team_name") or ""
+    match_key = payload.get("match_key") or ""
+    old_uuid = payload.get("old_uuid") or ""
+    new_uuid = payload.get("new_uuid") or ""
+    count = payload.get("count", 0)
+    blocked = bool(payload.get("blocked", False))
+    state = "BLOCKED" if blocked else "FLAGGED (48h grace)"
+    msg = (
+        f"**UUID {state}** — <@{did}> (`{aid}`, team `{team}`, match `{match_key}`)\n"
+        f"Change #{count}: `{old_uuid}` -> `{new_uuid}`\n"
+        f"Use `/tournament uuid-accept` or `/tournament uuid-reject`."
+    )
+    try:
+        channel = bot.get_channel(channel_id) or await bot.fetch_channel(channel_id)
+        await channel.send(msg, allowed_mentions=discord.AllowedMentions.none())
+    except Exception:
+        pass
+
+
 HANDLERS = {
     "team_verified": on_team_verified,
     "team_created": on_team_created,
     "team_dissolved": on_team_dissolved,
     "member_left": on_member_left,
     "member_kicked": on_member_kicked,
+    "uuid_flagged": on_uuid_flagged,
     "round_started": _locked_round_started,
     "match_ended": on_match_ended,
     "tournament_completed": on_tournament_completed,

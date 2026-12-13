@@ -22,6 +22,8 @@ def _resolve(season_id: str) -> str:
         if not int(sid):
             raise web.HTTPNotFound(reason="No active season.")
         return sid
+    if seasons.get_season(season_id) is None:
+        raise web.HTTPNotFound(reason="No such season.")
     return season_id
 
 
@@ -89,6 +91,8 @@ async def change_uuid(request: web.Request) -> web.Response:
         body = await request.json()
     except Exception:
         body = {}
+    if not isinstance(body, dict):
+        return web.json_response({"error": "bad_request"}, status=400)
     new_uuid = str(body.get("uuid") or "").strip()
     if not new_uuid:
         return web.json_response({"error": "missing_uuid"}, status=400)

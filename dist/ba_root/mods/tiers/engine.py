@@ -301,7 +301,7 @@ def _compute_and_commit(
 
         # opponent average rating
         my_team = team_map.get(aid)
-        if ffa_ranks:
+        if winner_team_id is None and ffa_ranks:
             opp_ratings = [r for o_aid, r in all_ratings.items() if o_aid != aid]
             opp_tiers = [t for o_aid, t in all_tiers.items() if o_aid != aid]
         else:

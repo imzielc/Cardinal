@@ -25,7 +25,7 @@ def on_player_request(self, player: bascenev1.SessionPlayer) -> bool:
     return on_player_request.result
 
 
-@patch_method(bascenev1.DualTeamSession, "on_player_leave", initial=True)
+@patch_method(bascenev1._session.Session, "on_player_leave", initial=True)
 def on_player_leave(self, player: bascenev1.SessionPlayer) -> None:
     identifier = self._player_requested_identifiers.get(player.id)
     if identifier and int(seasons.active_season):
@@ -43,5 +43,7 @@ def on_player_leave(self, player: bascenev1.SessionPlayer) -> None:
 @patch_method(bascenev1._hooks, "on_client_joined")
 def on_client_joined(client_id: int) -> None:
     client = fetch_client(client_id)
+    if client is None:
+        return
     message = f"{client.name} Joined the server (Addr: {client.address}, uuid: {client.public_uuid})"
     log(message)

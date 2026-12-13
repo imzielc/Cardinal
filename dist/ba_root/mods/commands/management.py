@@ -56,6 +56,9 @@ def server_say(client: Client, args: list[str]):
             # eweheheh some fun.
             client_id = int(args[0].split("<")[1].split(">")[0])
             target = fetch_client(client_id)
+            if target is None:
+                client.error("No client with that id.")
+                return
             message = " ".join(args[1:])
             send(message, sender=target.name)
             return
@@ -125,6 +128,9 @@ def toggle_spectators(client: Client):
 @on_command(name="/mute", authority=Authority.ADMIN, usage="/mute <client_id>")
 def mute_player(client: Client, target: Client):
     """Mute player"""
+    if target is None:
+        client.error("No client with that id. Use /list to see the ids.")
+        return
     if target.authority < client.authority:
         if target.mute():
             client.success(f"Muted {target.name}")
@@ -136,6 +142,9 @@ def mute_player(client: Client, target: Client):
 @on_command(name="/unmute", authority=Authority.ADMIN, usage="/unmute <client_id>")
 def unmute_player(client: Client, target: Client):
     """Unmute player"""
+    if target is None:
+        client.error("No client with that id. Use /list to see the ids.")
+        return
     if target.unmute():
         client.success(f"Unmuted {target.name}")
         target.success(f"You've been unmuted by {client.name}")
@@ -210,6 +219,9 @@ def remove_from_whitelist(client: Client, account_id: str):
 @on_command(name="/admin", authority=Authority.LEADER, usage="/admin <client_id>")
 def add_admin(client: Client, target: Client):
     """Add admin"""
+    if target is None:
+        client.error("No client with that id. Use /list to see the ids.")
+        return
     roles.add(Role.ADMIN, target.account_id)
     client.success(f"Added {target.name} as admin")
 
@@ -217,6 +229,9 @@ def add_admin(client: Client, target: Client):
 @on_command(name="/rmadmin", authority=Authority.LEADER, usage="/rmadmin <client_id>")
 def remove_admin(client: Client, target: Client):
     """Remove admin"""
+    if target is None:
+        client.error("No client with that id. Use /list to see the ids.")
+        return
     roles.remove(Role.ADMIN, target.account_id)
     client.success(f"Removed {target.name} as admin")
 

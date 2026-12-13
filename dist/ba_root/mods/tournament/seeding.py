@@ -32,7 +32,7 @@ def _pedigree_map(current_season_id: str) -> dict[str, float]:
 
     scores: dict[str, float] = {}
     try:
-        all_seasons = seasons.read()
+        all_seasons = seasons.read().seasons
     except Exception:
         return scores
 
