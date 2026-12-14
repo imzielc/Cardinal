@@ -46,6 +46,7 @@ TIER_COLORS: dict[Tier, tuple[float, float, float]] = {
 class PlayerTierSchema:
     account_id: str = ""
     name: str = ""
+    tag: str = ""
     rating: float = 1000.0
     tier: Tier = Tier.U
     best_tier: Tier = Tier.U

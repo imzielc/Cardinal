@@ -86,7 +86,8 @@ def show_leaderboard(client: Client) -> None:
         return
     lines = [f"Top Players — Season {season.season_id} ({days_left}d left)"]
     for i, p in enumerate(top, start=1):
-        lines.append(f"{i}. [{p.tier}] {p.name} — {int(p.rating)} ({p.archetype})")
+        tag_str = f" ({p.tag})" if p.tag and p.tag != p.name else ""
+        lines.append(f"{i}. [{p.tier}] {p.name}{tag_str} — {int(p.rating)} ({p.archetype})")
     client.success("\n".join(lines))
 
 

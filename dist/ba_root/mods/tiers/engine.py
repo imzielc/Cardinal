@@ -24,7 +24,7 @@ PLACEMENT_GAMES = 5
 HYSTERESIS = 45.0
 STREAK_THRESHOLD = 3
 S_TIER_MIN_RATING = 1850.0
-S_TIER_TOP_PERCENT = 0.05
+S_TIER_TOP_PERCENT = 0.10
 
 
 def _compute_tier(rating: float, current_tier: Tier, games_played: int, s_cutoff: float) -> Tier:
@@ -70,7 +70,7 @@ def _compute_archetype(p: PlayerTierSchema) -> str:
         return Archetype.ALL_ROUNDER
     scores = {
         Archetype.BRAWLER: p.punch_kos * 2.5 + p.throw_kos * 3.0,
-        Archetype.DEMOLITIONIST: p.multi_kills * 3.0 + max(0, p.kills - p.punch_kos - p.throw_kos) * 0.4,
+        Archetype.DEMOLITIONIST: p.multi_kills * 3.0 + max(0, p.kills - p.punch_kos - p.throw_kos) * 2.0,
         Archetype.CLUTCH: p.clutches * 4.0,
         Archetype.PLAYMAKER: p.objectives * 3.0 + p.assists * 2.0,
     }
@@ -277,10 +277,14 @@ def _compute_and_commit(
             season.players[aid] = PlayerTierSchema(
                 account_id=aid,
                 name=ev.name or "Player",
+                tag=ev.tag or "",
                 last_played_at=now,
             )
-        elif ev.name:
-            season.players[aid].name = ev.name
+        else:
+            if ev.name:
+                season.players[aid].name = ev.name
+            if ev.tag:
+                season.players[aid].tag = ev.tag
 
     all_ratings = {aid: season.players[aid].rating for aid in events}
     all_tiers = {aid: season.players[aid].tier for aid in events}
@@ -368,6 +372,9 @@ def _compute_and_commit(
             has_strong_opp = any(t in (Tier.B, Tier.A, Tier.S) for t in opp_tiers)
             if not has_strong_opp:
                 delta *= 0.25
+
+        if ev.abandoned:
+            delta = max(-16.0, min(-9.0, delta))
 
         # hot streak momentum
         if delta > 2.0 and not ev.abandoned:

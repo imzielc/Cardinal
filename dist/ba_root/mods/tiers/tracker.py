@@ -21,6 +21,7 @@ class RoundPlayerEvents:
     abandoned: bool = False
     joined_at: float = 0.0
     name: str = ""
+    tag: str = ""
 
 
 class RoundTracker:
@@ -65,7 +66,18 @@ class RoundTracker:
             return None
         ev = self.events.get(aid)
         if ev is None:
-            ev = RoundPlayerEvents(joined_at=now, name=sp.getname(True, True))
+            tag = ""
+            try:
+                import bascenev1
+
+                cid = sp.inputdevice.client_id
+                for entry in bascenev1.get_game_roster():
+                    if entry.get("client_id") == cid:
+                        tag = str(entry.get("display_string") or "")
+                        break
+            except Exception:
+                pass
+            ev = RoundPlayerEvents(joined_at=now, name=sp.getname(True, True), tag=tag)
             self.events[aid] = ev
         st = getattr(sp, "sessionteam", None)
         if st is not None:
