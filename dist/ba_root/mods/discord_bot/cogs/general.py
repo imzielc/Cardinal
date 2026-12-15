@@ -250,7 +250,7 @@ class GeneralCommands(commands.Cog):
 
     @app_commands.command(name="bot-restart")
     @require(Authority.LEADER)
-    async def bot_restart(self, interaction: Interaction) -> None:
+    async def restart_bot(self, interaction: Interaction) -> None:
         """restart the discord bot. leader only.
 
         picks up new bot code and discord.* config. events sent by the game
@@ -261,7 +261,7 @@ class GeneralCommands(commands.Cog):
 
     @app_commands.command(name="bot-stop")
     @require(Authority.LEADER)
-    async def bot_stop(self, interaction: Interaction) -> None:
+    async def stop_bot(self, interaction: Interaction) -> None:
         """stop the discord bot. leader only.
 
         it stays down until the server starts again, or until something else
