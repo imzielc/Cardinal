@@ -49,6 +49,7 @@ def issue_jwt(
     is_admin: bool = False,
     discord_id: str | None = None,
     discord_name: str | None = None,
+    discord_avatar: str | None = None,
 ) -> str:
     jwt = _load_jwt()
     now = int(time.time())
@@ -59,6 +60,7 @@ def issue_jwt(
             "is_admin": bool(is_admin),
             "discord_id": discord_id,
             "discord_name": discord_name,
+            "discord_avatar": discord_avatar,
             "iat": now,
             "exp": now + JWT_TTL_SECONDS,
             "jti": secrets.token_hex(16),

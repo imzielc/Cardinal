@@ -158,6 +158,13 @@ async def discord_callback(request: web.Request) -> web.Response:
         return web.json_response({"error": "oauth_no_user"}, status=401)
 
     display = user.get("global_name") or user.get("username") or ""
+    avatar_hash = user.get("avatar")
+    if avatar_hash:
+        ext = "gif" if str(avatar_hash).startswith("a_") else "png"
+        avatar_url = f"https://cdn.discordapp.com/avatars/{discord_id}/{avatar_hash}.{ext}"
+    else:
+        idx = int(discord_id) % 5 if discord_id.isdigit() else 0
+        avatar_url = f"https://cdn.discordapp.com/embed/avatars/{idx}.png"
     is_admin = roles.get_authority_level(discord_id) >= Authority.ADMIN
 
     token = auth_lib.issue_jwt(
@@ -166,6 +173,7 @@ async def discord_callback(request: web.Request) -> web.Response:
         is_admin=is_admin,
         discord_id=discord_id,
         discord_name=display,
+        discord_avatar=avatar_url,
     )
     frontend_url = str(config.api.get("frontend_url") or "").strip()
     if frontend_url:
@@ -195,6 +203,7 @@ async def whoami(request: web.Request) -> web.Response:
         is_admin=bool(auth.get("is_admin")),
         discord_id=discord_id,
         discord_name=auth.get("discord_name"),
+        discord_avatar=auth.get("discord_avatar"),
         linked=linked,
         account_id=account_id,
         expires_at=int(auth.get("exp") or 0),
@@ -278,6 +287,7 @@ async def refresh(request: web.Request) -> web.Response:
         is_admin=is_admin,
         discord_id=discord_id,
         discord_name=auth.get("discord_name"),
+        discord_avatar=auth.get("discord_avatar"),
     )
     payload = auth_lib.verify_jwt(token) or {}
     expires_at = int(payload.get("exp") or 0)

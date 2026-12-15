@@ -41,6 +41,7 @@ class WhoAmIResponse(BaseSchema):
     is_admin: bool = False
     discord_id: str | None = None
     discord_name: str | None = None
+    discord_avatar: str | None = None
     linked: bool = False
     account_id: str | None = None
     expires_at: int = 0
@@ -145,13 +146,17 @@ class TeamRecordResponse(BaseSchema):
 
 @dataclass
 class MyTeamResponse(BaseSchema):
+    active: bool = False
     season_id: str = ""
+    has_team: bool = False
     team: dict | None = None
 
 
 @dataclass
 class MyWaitlistResponse(BaseSchema):
+    active: bool = False
     season_id: str = ""
+    in_waitlist: bool = False
     entry: dict | None = None
     position: int | None = None
 
@@ -174,3 +179,39 @@ class TeamMutationResponse(BaseSchema):
     action: str = ""
     team: dict | None = None
     entry: dict | None = None
+
+
+@dataclass
+class SeasonOverviewResponse(BaseSchema):
+    season: dict = field(default_factory=dict)
+    teams: list[dict] = field(default_factory=list)
+    rounds: dict = field(default_factory=dict)
+    group_stage: dict | None = None
+    placements: list[dict] = field(default_factory=list)
+    stats: dict = field(default_factory=dict)
+    waitlist: list[dict] = field(default_factory=list)
+
+
+@dataclass
+class TierSeasonsResponse(BaseSchema):
+    active_season: str = ""
+    seasons: list[dict] = field(default_factory=list)
+
+
+@dataclass
+class ServerStatusResponse(BaseSchema):
+    online: bool = True
+    active_tournament: str = ""
+    tiers_enabled: bool = False
+    active_tier_season: str = ""
+    ranked_players: int = 0
+
+
+@dataclass
+class PlayerProfileResponse(BaseSchema):
+    account_id: str = ""
+    name: str = ""
+    tag: str = ""
+    tier_season: str = ""
+    tier: dict | None = None
+    tournaments: list[dict] = field(default_factory=list)

@@ -62,10 +62,15 @@ async def me_team(request: web.Request) -> web.Response:
     did = _require_discord(request)
     sid = seasons.active_season
     if not int(sid):
-        return web.json_response(MyTeamResponse(season_id="0", team=None).to_dict())
+        return web.json_response(MyTeamResponse(active=False, season_id="", has_team=False, team=None).to_dict())
     team = Registration(sid).team_of(did)
     return web.json_response(
-        MyTeamResponse(season_id=sid, team=team.to_public() if team else None).to_dict()
+        MyTeamResponse(
+            active=True,
+            season_id=sid,
+            has_team=team is not None,
+            team=team.to_public() if team else None,
+        ).to_dict()
     )
 
 
@@ -75,11 +80,13 @@ async def me_waitlist(request: web.Request) -> web.Response:
     did = _require_discord(request)
     sid = seasons.active_season
     if not int(sid):
-        return web.json_response(MyWaitlistResponse(season_id="0").to_dict())
+        return web.json_response(MyWaitlistResponse(active=False, season_id="", in_waitlist=False).to_dict())
     entry, pos = Waitlist(sid).entry_of(did)
     return web.json_response(
         MyWaitlistResponse(
+            active=True,
             season_id=sid,
+            in_waitlist=entry is not None,
             entry=entry.to_dict() if entry else None,
             position=pos,
         ).to_dict()

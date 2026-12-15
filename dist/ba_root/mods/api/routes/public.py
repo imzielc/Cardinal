@@ -6,8 +6,8 @@ from pathlib import Path
 from aiohttp import web
 
 from server.enums import TournamentStage
-from tiers.schema import PlayerTierSchema, Tier
-from tiers.storage import tier_storage, tiers_enabled
+from tiers.schema import PlayerTierSchema, Tier, TierSeasonSchema
+from tiers.storage import SEASONS_ARCHIVE_DIR, tier_storage, tiers_enabled
 from tournament import seasons as seasons_storage
 from tournament.brackets import Brackets
 from tournament.registration import Registration
@@ -26,11 +26,35 @@ from api.registry import route
 from api.schema import (
     HallOfFameEntry,
     HallOfFameResponse,
+    PlayerProfileResponse,
     RoundsResponse,
     SeasonDetailResponse,
+    SeasonOverviewResponse,
+    ServerStatusResponse,
     TeamRecordResponse,
+    TierSeasonsResponse,
     TiersResponse,
 )
+
+
+def _clean_name(name: str) -> str:
+    cleaned = "".join(ch for ch in str(name) if not ("\ue000" <= ch <= "\uf8ff")).strip()
+    return cleaned or str(name)
+
+
+def _fallback_placements(sid: str, limit: int = 8) -> list[PlacementSchema]:
+    raw = _read_json(SEASONS_DIR / sid / "stats.json")
+    if not raw:
+        return []
+    ordered = sorted(
+        raw.values(),
+        key=lambda s: (s.get("rank", 9999), -s.get("score", 0)),
+    )
+    return [
+        PlacementSchema(rank=idx, team=_clean_name(entry.get("name", "")))
+        for idx, entry in enumerate(ordered[:limit], start=1)
+        if entry.get("name")
+    ]
 
 
 def _read_json(path: Path) -> dict:
@@ -69,6 +93,14 @@ async def list_seasons(request: web.Request) -> web.Response:
             continue
         if mode_filter and season.mode.value != mode_filter:
             continue
+        if season.team_count == 0:
+            try:
+                count = len(Registration(sid).read().teams)
+                if count:
+                    season.team_count = count
+                    seasons_storage.sync_team_count(sid)
+            except Exception:
+                pass
         out[sid] = season.to_dict()
 
     return web.json_response({
@@ -89,7 +121,17 @@ async def season_info(request: web.Request) -> web.Response:
     if season.stage == TournamentStage.COMPLETED:
         try:
             meta = Brackets(sid).read_meta()
-            placements = [p.to_dict() for p in meta.placements]
+            raw_p = meta.placements or _fallback_placements(sid)
+            placements = [p.to_dict() for p in raw_p]
+        except Exception:
+            placements = [p.to_dict() for p in _fallback_placements(sid)]
+
+    team_count = season.team_count
+    if team_count == 0:
+        try:
+            team_count = len(Registration(sid).read().teams)
+            if team_count:
+                seasons_storage.sync_team_count(sid)
         except Exception:
             pass
 
@@ -109,7 +151,7 @@ async def season_info(request: web.Request) -> web.Response:
         completed_at=season.completed_at,
         participant_role_id=season.participant_role_id,
         champion=season.champion,
-        team_count=season.team_count,
+        team_count=team_count,
         is_active=sid == seasons_storage.active_season,
         registrations_open=regs_open,
         placements=placements,
@@ -257,12 +299,16 @@ async def season_group_stage(request: web.Request) -> web.Response:
     response=list[PlacementSchema],
 )
 async def season_placements(request: web.Request) -> web.Response:
-    """Final rankings. 404 until the tournament completes."""
+    """Final rankings. Derived from stats if legacy season lacks bracket placements."""
     sid = _resolve(request.match_info["season_id"])
+    season = seasons_storage.get_season(sid)
     meta = Brackets(sid).read_meta()
-    if not meta.placements:
+    placements = meta.placements
+    if not placements and season and season.stage == TournamentStage.COMPLETED:
+        placements = _fallback_placements(sid)
+    if not placements and not (season and season.stage == TournamentStage.COMPLETED):
         raise web.HTTPNotFound(reason="Tournament is not completed.")
-    return web.json_response([p.to_dict() for p in meta.placements])
+    return web.json_response([p.to_dict() for p in placements])
 
 
 @route(
@@ -273,7 +319,11 @@ async def season_placements(request: web.Request) -> web.Response:
 async def season_stats(request: web.Request) -> web.Response:
     """Per-season player stats, keyed by account id."""
     sid = _resolve(request.match_info["season_id"])
-    return web.json_response(_read_json(SEASONS_DIR / sid / "stats.json"))
+    raw = _read_json(SEASONS_DIR / sid / "stats.json")
+    for entry in raw.values():
+        if isinstance(entry, dict) and entry.get("name"):
+            entry["name"] = _clean_name(entry["name"])
+    return web.json_response(raw)
 
 
 @route(
@@ -291,29 +341,110 @@ async def season_waitlist(request: web.Request) -> web.Response:
     return web.json_response([e.to_dict() for e in entries])
 
 
-@route("GET", "/v1/tiers", response=TiersResponse, query={"limit": "integer"})
-async def tiers_leaderboard(request: web.Request) -> web.Response:
-    """Active tier season and ranked leaderboard."""
-    snap = tier_storage.get_season_snapshot()
+def _format_tier_players(
+    players: dict[str, PlayerTierSchema],
+    tier_filter: str = "",
+    search: str = "",
+    limit: int = 0,
+) -> list[dict]:
     ordered = sorted(
-        snap.players.values(),
+        players.values(),
         key=lambda p: (p.tier != Tier.U, p.rating, p.wins),
         reverse=True,
     )
+    out = []
+    for idx, p in enumerate(ordered, start=1):
+        if tier_filter and str(p.tier).upper() != tier_filter:
+            continue
+        clean = _clean_name(p.name)
+        if search and search not in clean.lower() and search not in p.tag.lower() and search not in p.account_id.lower():
+            continue
+        d = p.to_dict()
+        d["name"] = clean
+        d["rank"] = idx
+        d["win_rate"] = round((p.wins / p.games_played) * 100, 1) if p.games_played else 0.0
+        d["kd"] = round(p.kills / max(1, p.deaths), 2)
+        out.append(d)
+        if limit > 0 and len(out) >= limit:
+            break
+    return out
+
+
+@route(
+    "GET",
+    "/v1/tiers",
+    response=TiersResponse,
+    query={"limit": "integer", "tier": "string", "search": "string"},
+)
+async def tiers_leaderboard(request: web.Request) -> web.Response:
+    """Active tier season and ranked leaderboard."""
+    snap = tier_storage.get_season_snapshot()
     raw_limit = request.query.get("limit")
+    limit = 0
     if raw_limit:
         try:
-            limit = int(raw_limit)
-            if limit > 0:
-                ordered = ordered[:limit]
+            limit = max(0, int(raw_limit))
         except ValueError:
-            pass
+            limit = 0
+    tier_filter = request.query.get("tier", "").strip().upper()
+    search = request.query.get("search", "").strip().lower()
     resp = TiersResponse(
         season_id=snap.season_id,
         started_at=snap.started_at,
         ends_at=snap.ends_at,
         enabled=tiers_enabled(),
-        players=[p.to_dict() for p in ordered],
+        players=_format_tier_players(snap.players, tier_filter, search, limit),
+    )
+    return web.json_response(resp.to_dict())
+
+
+@route("GET", "/v1/tiers/seasons", response=TierSeasonsResponse)
+async def tier_seasons_list(request: web.Request) -> web.Response:
+    """Lists active and archived 2-month tier seasons."""
+    active = tier_storage.get_season_snapshot()
+    items = [{
+        "season_id": active.season_id,
+        "started_at": active.started_at,
+        "ends_at": active.ends_at,
+        "player_count": len(active.players),
+        "is_active": True,
+    }]
+    if SEASONS_ARCHIVE_DIR.exists():
+        for path in sorted(SEASONS_ARCHIVE_DIR.glob("*.json"), reverse=True):
+            try:
+                snap = TierSeasonSchema.from_dict(_read_json(path))
+                if snap.season_id and snap.season_id != active.season_id:
+                    items.append({
+                        "season_id": snap.season_id,
+                        "started_at": snap.started_at,
+                        "ends_at": snap.ends_at,
+                        "player_count": len(snap.players),
+                        "is_active": False,
+                    })
+            except Exception:
+                continue
+    resp = TierSeasonsResponse(active_season=active.season_id, seasons=items)
+    return web.json_response(resp.to_dict())
+
+
+@route("GET", "/v1/tiers/seasons/{season_id}", response=TiersResponse)
+async def tier_season_detail(request: web.Request) -> web.Response:
+    """Archived or active tier season leaderboard."""
+    sid = request.match_info["season_id"]
+    active = tier_storage.get_season_snapshot()
+    if sid == "active" or sid == active.season_id:
+        snap = active
+    else:
+        path = SEASONS_ARCHIVE_DIR / f"{sid}.json"
+        if not path.exists():
+            raise web.HTTPNotFound(reason="Tier season not found.")
+        snap = TierSeasonSchema.from_dict(_read_json(path))
+    resp = TiersResponse(
+        season_id=snap.season_id,
+        started_at=snap.started_at,
+        ends_at=snap.ends_at,
+        enabled=tiers_enabled(),
+        players=_format_tier_players(snap.players),
     )
     return web.json_response(resp.to_dict())
 
@@ -325,7 +456,153 @@ async def tier_player(request: web.Request) -> web.Response:
     player = tier_storage.get_player(account_id)
     if player is None:
         raise web.HTTPNotFound(reason="No tier record for this account.")
-    return web.json_response(player.to_dict())
+    data = player.to_dict()
+    data["name"] = _clean_name(player.name)
+    data["win_rate"] = round((player.wins / player.games_played) * 100, 1) if player.games_played else 0.0
+    data["kd"] = round(player.kills / max(1, player.deaths), 2)
+    return web.json_response(data)
+
+
+@route("GET", "/v1/seasons/{season_id}/overview", response=SeasonOverviewResponse)
+async def season_overview(request: web.Request) -> web.Response:
+    """Aggregated season snapshot in one call for the frontend."""
+    sid = _resolve(request.match_info["season_id"])
+    season = seasons_storage.get_season(sid)
+    if season is None:
+        raise web.HTTPNotFound(reason="No such season.")
+    auth = request.get("auth")
+    is_admin = bool(auth and auth.get("is_admin"))
+
+    brackets = Brackets(sid)
+    meta = brackets.read_meta()
+    try:
+        teams = [t.to_dict() if is_admin else t.to_public() for t in Registration(sid).read().teams.values()]
+    except Exception:
+        teams = []
+    try:
+        gs = brackets.read_gs()
+        gs_dict = gs.to_dict() if gs.groups else None
+    except Exception:
+        gs_dict = None
+    placements = meta.placements or (_fallback_placements(sid) if season.stage == TournamentStage.COMPLETED else [])
+    stats_raw = _read_json(SEASONS_DIR / sid / "stats.json")
+    for entry in stats_raw.values():
+        if isinstance(entry, dict) and entry.get("name"):
+            entry["name"] = _clean_name(entry["name"])
+    try:
+        waitlist = [e.to_dict() for e in Waitlist(sid).read().entries]
+    except Exception:
+        waitlist = []
+
+    rounds_resp = await season_rounds(request)
+    rounds_data = json.loads(rounds_resp.text)
+    detail_resp = await season_info(request)
+    detail_data = json.loads(detail_resp.text)
+
+    resp = SeasonOverviewResponse(
+        season=detail_data,
+        teams=teams,
+        rounds=rounds_data,
+        group_stage=gs_dict,
+        placements=[p.to_dict() for p in placements],
+        stats=stats_raw,
+        waitlist=waitlist,
+    )
+    return web.json_response(resp.to_dict())
+
+
+@route("GET", "/v1/server/status", response=ServerStatusResponse)
+async def server_status(request: web.Request) -> web.Response:
+    """Compact live status summary for the website header/home."""
+    snap = tier_storage.get_season_snapshot()
+    ranked = sum(1 for p in snap.players.values() if p.tier != Tier.U)
+    resp = ServerStatusResponse(
+        online=True,
+        active_tournament=seasons_storage.active_season if int(seasons_storage.active_season) else "",
+        tiers_enabled=tiers_enabled(),
+        active_tier_season=snap.season_id,
+        ranked_players=ranked,
+    )
+    return web.json_response(resp.to_dict())
+
+
+@route("GET", "/v1/players/{account_id}", response=PlayerProfileResponse)
+async def player_profile(request: web.Request) -> web.Response:
+    """Unified player profile combining active tier and tournament history."""
+    account_id = request.match_info["account_id"]
+    snap = tier_storage.get_season_snapshot()
+    tier_obj = snap.players.get(account_id)
+    tier_dict = None
+    best_name = ""
+    best_tag = ""
+
+    if tier_obj is not None:
+        formatted = _format_tier_players(snap.players)
+        tier_dict = next((p for p in formatted if p["account_id"] == account_id), None)
+        best_name = _clean_name(tier_obj.name)
+        best_tag = tier_obj.tag
+
+    tournaments: list[dict] = []
+    all_seasons = seasons_storage.read().seasons
+    for sid, season in sorted(
+        all_seasons.items(),
+        key=lambda item: int(item[0]) if item[0].isdigit() else 0,
+        reverse=True,
+    ):
+        stats_raw = _read_json(SEASONS_DIR / sid / "stats.json")
+        st = stats_raw.get(account_id)
+        team_name = None
+        try:
+            team_name = Registration(sid).read().players.get(account_id)
+        except Exception:
+            pass
+        if st is None and not team_name:
+            continue
+
+        placement = None
+        try:
+            meta = Brackets(sid).read_meta()
+            pl = meta.placements or (_fallback_placements(sid) if season.stage == TournamentStage.COMPLETED else [])
+            match_key = team_name or (st.get("name") if st else "")
+            if match_key:
+                clean_key = _clean_name(match_key)
+                placement = next(
+                    (p.rank for p in pl if _clean_name(p.team) == clean_key),
+                    None,
+                )
+        except Exception:
+            pass
+
+        clean_st = None
+        if isinstance(st, dict):
+            clean_st = dict(st)
+            if clean_st.get("name"):
+                clean_st["name"] = _clean_name(clean_st["name"])
+                if not best_name:
+                    best_name = clean_st["name"]
+
+        tournaments.append({
+            "season_id": sid,
+            "stage": season.stage,
+            "type": season.type,
+            "mode": season.mode,
+            "team": team_name,
+            "placement": placement,
+            "stats": clean_st,
+        })
+
+    if tier_dict is None and not tournaments:
+        raise web.HTTPNotFound(reason="Player not found.")
+
+    resp = PlayerProfileResponse(
+        account_id=account_id,
+        name=best_name or account_id,
+        tag=best_tag,
+        tier_season=snap.season_id,
+        tier=tier_dict,
+        tournaments=tournaments,
+    )
+    return web.json_response(resp.to_dict())
 
 
 @route("GET", "/v1/seasons/{season_id}/teams/{team_id}", response=TeamSchema)

@@ -51,6 +51,12 @@ async def auth_middleware(request: web.Request, handler):
 @web.middleware
 async def cache_middleware(request: web.Request, handler):
     response = await handler(request)
+    if (
+        isinstance(response, web.Response)
+        and response.status != 204
+        and "gzip" in request.headers.get("Accept-Encoding", "")
+    ):
+        response.enable_compression()
     if request.get("auth") is not None:
         response.headers["Cache-Control"] = "private, no-store"
     elif "Cache-Control" not in response.headers:
