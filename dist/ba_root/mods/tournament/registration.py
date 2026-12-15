@@ -59,7 +59,14 @@ class Registration(Storage):
         self.bootstrap()
 
     def read(self) -> RegistrationSchema:
-        return RegistrationSchema.from_dict(super().read())
+        raw = super().read()
+        for team in (raw.get("teams") or {}).values():
+            st = team.get("status")
+            if st == "VERIFIED":
+                team["status"] = TeamStatus.REGISTERED
+            elif st == "UNVERIFIED":
+                team["status"] = TeamStatus.IN_INVITATION
+        return RegistrationSchema.from_dict(raw)
 
     def commit(self, data: RegistrationSchema) -> None:
         super().commit(data.to_dict())

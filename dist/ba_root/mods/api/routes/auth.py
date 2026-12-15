@@ -1,6 +1,7 @@
 """secret-code login, discord oauth, session refresh, account linkage."""
 
 import time
+import urllib.parse
 
 import aiohttp
 from aiohttp import web
@@ -30,9 +31,12 @@ def _oauth_configured() -> bool:
 
 def _oauth_redirect() -> str:
     oauth = config.api.get("discord_oauth") or {}
-    return str(oauth.get("redirect_uri") or "") or (
-        f"{config.api.public_url}/v1/auth/discord/callback"
+    uri = str(oauth.get("redirect_uri") or "").strip() or (
+        f"{str(config.api.public_url).rstrip('/')}/v1/auth/discord/callback"
     )
+    if uri and not uri.startswith(("http://", "https://")):
+        uri = f"https://{uri}"
+    return uri
 
 
 def _set_session_cookie(response: web.Response, token: str) -> None:
@@ -101,7 +105,7 @@ async def discord_url(request: web.Request) -> web.Response:
         f"?client_id={oauth['client_id']}"
         "&response_type=code"
         "&scope=identify"
-        f"&redirect_uri={_oauth_redirect()}"
+        f"&redirect_uri={urllib.parse.quote(_oauth_redirect(), safe='')}"
     )
     resp = DiscordUrlResponse(url=url)
     return web.json_response(resp.to_dict())
