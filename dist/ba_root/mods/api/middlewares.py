@@ -58,15 +58,27 @@ async def cache_middleware(request: web.Request, handler):
     return response
 
 
+def _allowed_origin(request: web.Request) -> str:
+    raw = str(config.api.get("frontend_url") or "*").strip()
+    if raw == "*":
+        return "*"
+    allowed = [o.strip().rstrip("/") for o in raw.split(",") if o.strip()]
+    req_origin = (request.headers.get("Origin") or "").rstrip("/")
+    if req_origin and req_origin in allowed:
+        return req_origin
+    return allowed[0] if allowed else "*"
+
+
 @web.middleware
 async def cors_middleware(request: web.Request, handler):
     if request.method == "OPTIONS":
         response = web.Response(status=204)
     else:
-        response = await handler(request)
-    response.headers["Access-Control-Allow-Origin"] = str(
-        config.api.get("frontend_url") or "*"
-    )
+        try:
+            response = await handler(request)
+        except web.HTTPException as exc:
+            response = exc
+    response.headers["Access-Control-Allow-Origin"] = _allowed_origin(request)
     response.headers["Access-Control-Allow-Credentials"] = "true"
     response.headers["Access-Control-Allow-Headers"] = "Authorization, Content-Type"
     response.headers["Access-Control-Allow-Methods"] = "GET, POST, DELETE, OPTIONS"

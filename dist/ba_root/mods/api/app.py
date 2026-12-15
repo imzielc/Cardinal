@@ -24,8 +24,8 @@ def run_app() -> None:
     cloudflared.start()
 
     app = web.Application(middlewares=[
-        error_middleware,
         cors_middleware,
+        error_middleware,
         auth_middleware,
         cache_middleware,
     ])
