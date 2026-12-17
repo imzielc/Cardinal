@@ -42,6 +42,75 @@ def _clean_name(name: str) -> str:
     return cleaned or str(name)
 
 
+def _is_placeholder_gs(gs: GroupStageSchema) -> bool:
+    if not gs.groups:
+        return True
+    for g in gs.groups.values():
+        for t in g.teams:
+            if t and t != "Team":
+                return False
+    return True
+
+
+def _player_name_map(sid: str) -> dict[str, str]:
+    names: dict[str, str] = {}
+    for aid, p in tier_storage.get_season_snapshot().players.items():
+        if p.name:
+            names[aid] = _clean_name(p.name)
+    stats_raw = _read_json(SEASONS_DIR / sid / "stats.json")
+    for aid, entry in stats_raw.items():
+        if isinstance(entry, dict) and entry.get("name"):
+            names[aid] = _clean_name(entry["name"])
+    return names
+
+
+def _season_records(sid: str) -> dict[str, dict[str, int]]:
+    from server.enums import Status
+    from tournament import stages
+
+    rec: dict[str, dict[str, int]] = {}
+    brackets = Brackets(sid)
+
+    def _scan(matches_iter) -> None:
+        for m in matches_iter:
+            if m.is_bye or m.status != Status.COMPLETED or m.winner_idx is None:
+                continue
+            winner_name = m.teams[m.winner_idx].name
+            for t in m.teams:
+                if not t.name or t.name == "TBD":
+                    continue
+                entry = rec.setdefault(t.name, {"wins": 0, "losses": 0})
+                if t.name == winner_name:
+                    entry["wins"] += 1
+                else:
+                    entry["losses"] += 1
+
+    try:
+        _scan(stages.all_matches(brackets.read_stage()))
+    except Exception:
+        pass
+    try:
+        gs = brackets.read_gs()
+        if not _is_placeholder_gs(gs):
+            for g in gs.groups.values():
+                for r in g.rounds.values():
+                    _scan(r.matches.values())
+    except Exception:
+        pass
+    return rec
+
+
+def _enrich_team(team: TeamSchema, is_admin: bool, names: dict[str, str], records: dict[str, dict[str, int]]) -> dict:
+    data = team.to_dict() if is_admin else team.to_public()
+    for raw_m, out_m in zip(team.members, data.get("members", [])):
+        if raw_m.account_id and raw_m.account_id in names:
+            out_m["name"] = names[raw_m.account_id]
+    r = records.get(team.id, {"wins": 0, "losses": 0})
+    data["wins"] = r["wins"]
+    data["losses"] = r["losses"]
+    return data
+
+
 def _fallback_placements(sid: str, limit: int = 8) -> list[PlacementSchema]:
     raw = _read_json(SEASONS_DIR / sid / "stats.json")
     if not raw:
@@ -141,6 +210,10 @@ async def season_info(request: web.Request) -> web.Response:
         else False
     )
 
+    champion = season.champion
+    if season.stage == TournamentStage.COMPLETED and not champion and placements:
+        champion = placements[0].get("team", "")
+
     resp = SeasonDetailResponse(
         season_id=sid,
         series=season.series,
@@ -150,7 +223,7 @@ async def season_info(request: web.Request) -> web.Response:
         created_at=season.created_at,
         completed_at=season.completed_at,
         participant_role_id=season.participant_role_id,
-        champion=season.champion,
+        champion=champion,
         team_count=team_count,
         is_active=sid == seasons_storage.active_season,
         registrations_open=regs_open,
@@ -187,6 +260,15 @@ async def hall_of_fame(request: web.Request) -> web.Response:
             placements = meta.placements
         except Exception:
             pass
+        if not placements:
+            placements = _fallback_placements(sid)
+        champion = season.champion or (placements[0].team if placements else "")
+        team_count = season.team_count
+        if team_count == 0:
+            try:
+                team_count = len(Registration(sid).read().teams)
+            except Exception:
+                pass
 
         entry = HallOfFameEntry(
             season_id=sid,
@@ -195,8 +277,8 @@ async def hall_of_fame(request: web.Request) -> web.Response:
             mode=season.mode,
             created_at=season.created_at,
             completed_at=season.completed_at,
-            champion=season.champion,
-            team_count=season.team_count,
+            champion=champion,
+            team_count=team_count,
             placements=placements,
         )
         entries.append(entry)
@@ -216,8 +298,11 @@ async def season_teams(request: web.Request) -> web.Response:
     sid = _resolve(request.match_info["season_id"])
     reg = Registration(sid).read()
     auth = request.get("auth")
+    is_admin = bool(auth and auth.get("is_admin"))
+    names = _player_name_map(sid)
+    records = _season_records(sid)
     return web.json_response([
-        t.to_dict() if auth and auth.get("is_admin") else t.to_public()
+        _enrich_team(t, is_admin, names, records)
         for t in reg.teams.values()
     ])
 
@@ -288,7 +373,7 @@ async def season_group_stage(request: web.Request) -> web.Response:
         gs = Brackets(sid).read_gs()
     except Exception:
         raise web.HTTPNotFound(reason="No group stage for this season.")
-    if not gs.groups:
+    if _is_placeholder_gs(gs):
         raise web.HTTPNotFound(reason="No group stage for this season.")
     return web.json_response(gs.to_dict())
 
@@ -320,9 +405,16 @@ async def season_stats(request: web.Request) -> web.Response:
     """Per-season player stats, keyed by account id."""
     sid = _resolve(request.match_info["season_id"])
     raw = _read_json(SEASONS_DIR / sid / "stats.json")
-    for entry in raw.values():
-        if isinstance(entry, dict) and entry.get("name"):
-            entry["name"] = _clean_name(entry["name"])
+    try:
+        player_teams = Registration(sid).read().players
+    except Exception:
+        player_teams = {}
+    for aid, entry in raw.items():
+        if isinstance(entry, dict):
+            if entry.get("name"):
+                entry["name"] = _clean_name(entry["name"])
+            if aid in player_teams:
+                entry["team"] = player_teams[aid]
     return web.json_response(raw)
 
 
@@ -475,20 +567,28 @@ async def season_overview(request: web.Request) -> web.Response:
 
     brackets = Brackets(sid)
     meta = brackets.read_meta()
+    names = _player_name_map(sid)
+    records = _season_records(sid)
     try:
-        teams = [t.to_dict() if is_admin else t.to_public() for t in Registration(sid).read().teams.values()]
+        reg = Registration(sid).read()
+        teams = [_enrich_team(t, is_admin, names, records) for t in reg.teams.values()]
+        player_teams = reg.players
     except Exception:
         teams = []
+        player_teams = {}
     try:
         gs = brackets.read_gs()
-        gs_dict = gs.to_dict() if gs.groups else None
+        gs_dict = gs.to_dict() if not _is_placeholder_gs(gs) else None
     except Exception:
         gs_dict = None
     placements = meta.placements or (_fallback_placements(sid) if season.stage == TournamentStage.COMPLETED else [])
     stats_raw = _read_json(SEASONS_DIR / sid / "stats.json")
-    for entry in stats_raw.values():
-        if isinstance(entry, dict) and entry.get("name"):
-            entry["name"] = _clean_name(entry["name"])
+    for aid, entry in stats_raw.items():
+        if isinstance(entry, dict):
+            if entry.get("name"):
+                entry["name"] = _clean_name(entry["name"])
+            if aid in player_teams:
+                entry["team"] = player_teams[aid]
     try:
         waitlist = [e.to_dict() for e in Waitlist(sid).read().entries]
     except Exception:
@@ -613,7 +713,11 @@ async def season_team_detail(request: web.Request) -> web.Response:
     team = Registration(sid).get_team(team_id)
     if team is None:
         raise web.HTTPNotFound(reason="Team not found.")
-    return web.json_response(team.to_public())
+    auth = request.get("auth")
+    is_admin = bool(auth and auth.get("is_admin"))
+    return web.json_response(
+        _enrich_team(team, is_admin, _player_name_map(sid), _season_records(sid))
+    )
 
 
 @route("GET", "/v1/seasons/{season_id}/teams/{team_id}/record", response=TeamRecordResponse)
@@ -644,6 +748,10 @@ async def season_team_record(request: web.Request) -> web.Response:
                 losses += 1
             history.append({
                 "key": stages.match_key(m) if m.bracket else f"{m.group_id}-{m.round_id}-{m.match_id}",
+                "team1": names[0] if len(names) > 0 else "",
+                "team2": names[1] if len(names) > 1 else "",
+                "winner": m.teams[m.winner_idx].name,
+                "status": m.status.value,
                 "opponent": next((n for n in names if n != team_id), ""),
                 "won": won,
                 "series": [t.series for t in m.teams],
