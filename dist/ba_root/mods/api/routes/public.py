@@ -178,43 +178,37 @@ async def list_seasons(request: web.Request) -> web.Response:
     })
 
 
-@route("GET", "/v1/seasons/{season_id}", response=SeasonDetailResponse)
-async def season_info(request: web.Request) -> web.Response:
-    """One season's info. Use 'active' for the running one."""
-    sid = _resolve(request.match_info["season_id"])
-    season = seasons_storage.get_season(sid)
-    if season is None:
-        raise web.HTTPNotFound(reason="No such season.")
-
+def _build_season_detail(
+    sid: str,
+    season: SeasonSchema,
+    meta=None,
+    team_count: int | None = None,
+) -> dict:
     placements = None
     if season.stage == TournamentStage.COMPLETED:
         try:
-            meta = Brackets(sid).read_meta()
-            raw_p = meta.placements or _fallback_placements(sid)
+            m = meta or Brackets(sid).read_meta()
+            raw_p = m.placements or _fallback_placements(sid)
             placements = [p.to_dict() for p in raw_p]
         except Exception:
             placements = [p.to_dict() for p in _fallback_placements(sid)]
 
-    team_count = season.team_count
-    if team_count == 0:
+    count = season.team_count if team_count is None else team_count
+    if count == 0:
         try:
-            team_count = len(Registration(sid).read().teams)
-            if team_count:
+            count = len(Registration(sid).read().teams)
+            if count:
                 seasons_storage.sync_team_count(sid)
         except Exception:
             pass
 
-    regs_open = (
-        season.stage == TournamentStage.REGISTRATION
-        if sid == seasons_storage.active_season
-        else False
-    )
-
+    active_sid = seasons_storage.active_season
+    regs_open = season.stage == TournamentStage.REGISTRATION if sid == active_sid else False
     champion = season.champion
     if season.stage == TournamentStage.COMPLETED and not champion and placements:
         champion = placements[0].get("team", "")
 
-    resp = SeasonDetailResponse(
+    return SeasonDetailResponse(
         season_id=sid,
         series=season.series,
         type=season.type,
@@ -224,12 +218,71 @@ async def season_info(request: web.Request) -> web.Response:
         completed_at=season.completed_at,
         participant_role_id=season.participant_role_id,
         champion=champion,
-        team_count=team_count,
-        is_active=sid == seasons_storage.active_season,
+        team_count=count,
+        is_active=sid == active_sid,
         registrations_open=regs_open,
         placements=placements,
+    ).to_dict()
+
+
+def _build_rounds(sid: str, brackets: Brackets, meta) -> dict:
+    rounds = {}
+    if "group-stage" in meta.active_rounds:
+        try:
+            gs = brackets.read_gs()
+            rounds = {
+                gid: {rid: rd.to_dict() for rid, rd in g.rounds.items()}
+                for gid, g in gs.groups.items()
+            }
+        except Exception:
+            pass
+    else:
+        try:
+            stage = brackets.read_stage()
+            rounds = {
+                bracket: {rid: rd.to_dict() for rid, rd in rounds_dict.items()}
+                for bracket, rounds_dict in stage.items()
+            }
+        except Exception:
+            pass
+
+    return RoundsResponse(
+        season_id=sid,
+        mode=meta.mode.value,
+        started=meta.started,
+        status=meta.status.value,
+        active_rounds=list(meta.active_rounds),
+        pending_round_start=list(meta.pending_round_start),
+        rounds=rounds,
+    ).to_dict()
+
+
+def _tier_player_with_rank(players: dict[str, PlayerTierSchema], account_id: str) -> dict | None:
+    target = players.get(account_id)
+    if target is None:
+        return None
+    target_key = (target.tier != Tier.U, target.rating, target.wins)
+    rank = 1 + sum(
+        1
+        for aid, p in players.items()
+        if aid != account_id and (p.tier != Tier.U, p.rating, p.wins) > target_key
     )
-    return web.json_response(resp.to_dict())
+    data = target.to_dict()
+    data["name"] = _clean_name(target.name)
+    data["rank"] = rank
+    data["win_rate"] = round((target.wins / target.games_played) * 100, 1) if target.games_played else 0.0
+    data["kd"] = round(target.kills / max(1, target.deaths), 2)
+    return data
+
+
+@route("GET", "/v1/seasons/{season_id}", response=SeasonDetailResponse)
+async def season_info(request: web.Request) -> web.Response:
+    """One season's info. Use 'active' for the running one."""
+    sid = _resolve(request.match_info["season_id"])
+    season = seasons_storage.get_season(sid)
+    if season is None:
+        raise web.HTTPNotFound(reason="No such season.")
+    return web.json_response(_build_season_detail(sid, season))
 
 
 @route(
@@ -313,37 +366,7 @@ async def season_rounds(request: web.Request) -> web.Response:
     sid = _resolve(request.match_info["season_id"])
     brackets = Brackets(sid)
     meta = brackets.read_meta()
-    
-    rounds = {}
-    if "group-stage" in meta.active_rounds:
-        try:
-            gs = brackets.read_gs()
-            rounds = {
-                gid: {rid: rd.to_dict() for rid, rd in g.rounds.items()}
-                for gid, g in gs.groups.items()
-            }
-        except Exception:
-            pass
-    else:
-        try:
-            stage = brackets.read_stage()
-            rounds = {
-                bracket: {rid: rd.to_dict() for rid, rd in rounds_dict.items()}
-                for bracket, rounds_dict in stage.items()
-            }
-        except Exception:
-            pass
-    
-    resp = RoundsResponse(
-        season_id=sid,
-        mode=meta.mode.value,
-        started=meta.started,
-        status=meta.status.value,
-        active_rounds=list(meta.active_rounds),
-        pending_round_start=list(meta.pending_round_start),
-        rounds=rounds,
-    )
-    return web.json_response(resp.to_dict())
+    return web.json_response(_build_rounds(sid, brackets, meta))
 
 
 @route(
@@ -594,10 +617,8 @@ async def season_overview(request: web.Request) -> web.Response:
     except Exception:
         waitlist = []
 
-    rounds_resp = await season_rounds(request)
-    rounds_data = json.loads(rounds_resp.text)
-    detail_resp = await season_info(request)
-    detail_data = json.loads(detail_resp.text)
+    rounds_data = _build_rounds(sid, brackets, meta)
+    detail_data = _build_season_detail(sid, season, meta=meta, team_count=len(teams))
 
     resp = SeasonOverviewResponse(
         season=detail_data,
@@ -614,14 +635,23 @@ async def season_overview(request: web.Request) -> web.Response:
 @route("GET", "/v1/server/status", response=ServerStatusResponse)
 async def server_status(request: web.Request) -> web.Response:
     """Compact live status summary for the website header/home."""
+    from server.status import server_status_store
+
     snap = tier_storage.get_season_snapshot()
     ranked = sum(1 for p in snap.players.values() if p.tier != Tier.U)
+    live = server_status_store.snapshot()
+    active_t = seasons_storage.active_season if int(seasons_storage.active_season) else ""
     resp = ServerStatusResponse(
-        online=True,
-        active_tournament=seasons_storage.active_season if int(seasons_storage.active_season) else "",
+        online=live["online"],
+        active_tournament=active_t,
         tiers_enabled=tiers_enabled(),
         active_tier_season=snap.season_id,
         ranked_players=ranked,
+        player_count=live["player_count"],
+        map=live["map"],
+        mode=live["mode"],
+        active_match=live["active_match"],
+        updated_at=live["updated_at"],
     )
     return web.json_response(resp.to_dict())
 
@@ -637,8 +667,7 @@ async def player_profile(request: web.Request) -> web.Response:
     best_tag = ""
 
     if tier_obj is not None:
-        formatted = _format_tier_players(snap.players)
-        tier_dict = next((p for p in formatted if p["account_id"] == account_id), None)
+        tier_dict = _tier_player_with_rank(snap.players, account_id)
         best_name = _clean_name(tier_obj.name)
         best_tag = tier_obj.tag
 

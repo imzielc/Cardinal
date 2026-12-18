@@ -452,6 +452,7 @@ class Brackets(Storage):
                 slot.score, slot.series = played.score, played.series
             stored.last_scores = match.last_scores
             stored.deadline_at = match.deadline_at
+            stored.deadline_warned = match.deadline_warned
             stored.deadline_notified = match.deadline_notified
             self.commit_gs(gs)
             return
@@ -462,6 +463,7 @@ class Brackets(Storage):
             slot.score, slot.series = played.score, played.series
         stored.last_scores = match.last_scores
         stored.deadline_at = match.deadline_at
+        stored.deadline_warned = match.deadline_warned
         stored.deadline_notified = match.deadline_notified
         self.commit_stage(stage, before)
 
@@ -677,12 +679,26 @@ class Brackets(Storage):
         runner.run(data={"type": "group-stage", "season_id": self.season_id})
 
     def check_deadlines(self, ready_players: dict[str, set[str]]) -> None:
-        """auto-walkovers 1-sided no-shows and notifies staff on 2-sided no-shows."""
+        """sends 6h warnings, auto-walkovers 1-sided no-shows, and pings staff on 2-sided no-shows."""
         now = time.time()
         for key, match in list(self.list_matches().items()):
             if match.is_bye or match.status != Status.PENDING or match.deadline_at <= 0:
                 continue
-            if now < match.deadline_at:
+            remaining = match.deadline_at - now
+            if remaining > 6 * 3600:
+                continue
+            if remaining > 0:
+                if not match.deadline_warned:
+                    match.deadline_warned = True
+                    self.save_match(match)
+                    send_event(
+                        "deadline_warning",
+                        season_id=self.season_id,
+                        key=key,
+                        deadline_at=match.deadline_at,
+                        team1=match.teams[0].name,
+                        team2=match.teams[1].name,
+                    )
                 continue
 
             ready_set = ready_players.get(key, set())

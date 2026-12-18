@@ -997,6 +997,45 @@ async def on_deadline_walkover(bot: commands.Bot, payload: dict) -> None:
         pass
 
 
+async def on_deadline_warning(bot: commands.Bot, payload: dict) -> None:
+    """posts a 6h warning inside the match thread before deadline expires."""
+    season_id = str(payload.get("season_id") or "")
+    key = str(payload.get("key") or "")
+    deadline_at = int(payload.get("deadline_at") or 0)
+    t1 = payload.get("team1") or ""
+    t2 = payload.get("team2") or ""
+    if not season_id or not key:
+        return
+    tid = match_threads.get(season_id).get(key)
+    if not tid:
+        return
+    role_ids: list[int] = []
+    try:
+        teams = Registration(season_id).read().teams
+        for name in (t1, t2):
+            team = teams.get(name)
+            if team and team.role_id:
+                role_ids.append(int(team.role_id))
+    except Exception:
+        pass
+    pings = " ".join(f"<@&{rid}>" for rid in role_ids)
+    header = f"{pings}\n" if pings else ""
+    when = f"<t:{deadline_at}:R> (<t:{deadline_at}:f>)" if deadline_at else "soon"
+    try:
+        thread = bot.get_channel(tid) or await bot.fetch_channel(tid)
+        await thread.send(
+            f"{header}Reminder: this match deadline is {when}. "
+            f"Run `/ready` before it expires to avoid a walkover.",
+            allowed_mentions=discord.AllowedMentions(
+                roles=[discord.Object(id=rid) for rid in role_ids],
+                users=False,
+                everyone=False,
+            ),
+        )
+    except Exception:
+        pass
+
+
 async def on_deadline_noshow(bot: commands.Bot, payload: dict) -> None:
     """pings staff when neither team checked in before the round deadline."""
     key = payload.get("key") or ""
@@ -1153,6 +1192,7 @@ HANDLERS = {
     "bench_activated": on_bench_activated,
     "swap_vote_opened": on_swap_vote_opened,
     "swap_vote_closed": on_swap_vote_closed,
+    "deadline_warning": on_deadline_warning,
     "deadline_walkover": on_deadline_walkover,
     "deadline_noshow": on_deadline_noshow,
 }

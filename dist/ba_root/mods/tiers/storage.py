@@ -84,6 +84,13 @@ class TierStorage(Storage):
         SEASONS_ARCHIVE_DIR.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
         self._mem_season: TierSeasonSchema | None = None
+        self._mem_mtime: float = -1.0
+
+    def _current_mtime(self) -> float:
+        try:
+            return self.path.stat().st_mtime
+        except OSError:
+            return -1.0
 
     def bootstrap(self) -> None:
         with self._lock:
@@ -96,6 +103,7 @@ class TierStorage(Storage):
                 )
                 self.commit(season.to_dict())
                 self._mem_season = season
+                self._mem_mtime = self._current_mtime()
                 return
             self._load_unlocked()
             if not self._rollover_if_expired_unlocked():
@@ -122,16 +130,19 @@ class TierStorage(Storage):
             changed = True
         if changed:
             self.commit(season.to_dict())
+            self._mem_mtime = self._current_mtime()
         return changed
 
     def _load_unlocked(self) -> TierSeasonSchema:
-        if self._mem_season is None:
+        mtime = self._current_mtime()
+        if self._mem_season is None or mtime != self._mem_mtime:
             raw = self.read()
             self._mem_season = TierSeasonSchema.from_dict(raw)
             if not self._mem_season.started_at:
                 now = time.time()
                 self._mem_season.started_at = now
                 self._mem_season.ends_at = now + SEASON_DURATION_SECONDS
+            self._mem_mtime = mtime
         return self._mem_season
 
     def _rollover_if_expired_unlocked(self) -> bool:
@@ -156,6 +167,7 @@ class TierStorage(Storage):
         )
         self.commit(new_season.to_dict())
         self._mem_season = new_season
+        self._mem_mtime = self._current_mtime()
         print(f"[tiers] rolled over to Tier Season {next_id}")
         return True
 
@@ -192,6 +204,7 @@ class TierStorage(Storage):
         with self._lock:
             self.commit(season.to_dict())
             self._mem_season = season
+            self._mem_mtime = self._current_mtime()
 
 
 tier_storage = TierStorage()

@@ -14,6 +14,7 @@ from discord_bot.cogs.config import ConfigCommands
 from discord_bot.cogs.general import GeneralCommands
 from discord_bot.cogs.watcher import TeamInvitationWatcher
 from discord_bot.cogs.scheduler import MaintenanceScheduler, RoundScheduler
+from discord_bot.cogs.tiers import TierCommands
 from discord_bot.cogs.tournament import TournamentCommands
 from discord_bot.events import EventReceiver, reconcile_match_threads
 from discord_bot.held_posts import HeldPosts
@@ -57,6 +58,7 @@ class DiscordBot(commands.Bot):
         self.tree.on_error = self.on_app_cmd_error
         await self.add_cog(GeneralCommands(self))
         await self.add_cog(AccountCommands(self))
+        await self.add_cog(TierCommands(self))
         await self.add_cog(TournamentCommands(self))
         await self.add_cog(ConfigCommands(self))
         await self.add_cog(HeldPosts(self))

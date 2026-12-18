@@ -200,11 +200,16 @@ class TierSeasonsResponse(BaseSchema):
 
 @dataclass
 class ServerStatusResponse(BaseSchema):
-    online: bool = True
+    online: bool = False
     active_tournament: str = ""
     tiers_enabled: bool = False
     active_tier_season: str = ""
     ranked_players: int = 0
+    player_count: int = 0
+    map: str = ""
+    mode: str = ""
+    active_match: str = ""
+    updated_at: float = 0.0
 
 
 @dataclass

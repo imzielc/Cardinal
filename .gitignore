@@ -3,3 +3,5 @@ AGENTS.md
 PLAN.md
 CONTEXT.md
 opencode.jsonc
+__pycache__/
+*.pyc

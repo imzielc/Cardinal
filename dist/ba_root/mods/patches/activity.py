@@ -77,6 +77,10 @@ def on_begin(*args, **kwargs):
         show_lobby_tier_badge(activity)
     elif _is_tournament_game(activity):
         match_stats.on_round_begin(activity)
+    if isinstance(activity, GameActivity):
+        from server.status import server_status_store
+
+        server_status_store.update(activity)
 
 
 @patch_method(GameActivity, "handlemessage")

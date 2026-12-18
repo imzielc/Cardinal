@@ -489,7 +489,13 @@ def generate_match_result(data: dict, webhook: Webhook) -> None:
 
     winner_text = f"WINNER: {data['winner'].upper()}"
     tag_font = get_font(22, bold=True)
-    center_text(d, center_x, top_y + card_h - 55, winner_text, tag_font, GOLD)
+    mvp_name = str(data.get("mvp") or "").strip()
+    if mvp_name:
+        center_text(d, center_x, top_y + card_h - 68, winner_text, tag_font, GOLD)
+        mvp_font = get_font(19, bold=True)
+        center_text(d, center_x, top_y + card_h - 32, f"MVP: {mvp_name}", mvp_font, CYAN)
+    else:
+        center_text(d, center_x, top_y + card_h - 55, winner_text, tag_font, GOLD)
 
     footer_font = get_font(22, bold=True)
     center_text(

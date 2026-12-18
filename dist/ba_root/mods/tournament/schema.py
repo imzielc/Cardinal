@@ -87,6 +87,7 @@ class MatchSchema(BaseSchema):
     mvp: str = ""
     box_score: list[dict] = field(default_factory=list)
     deadline_at: float = 0.0
+    deadline_warned: bool = False
     deadline_notified: bool = False
 
 
