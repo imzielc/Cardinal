@@ -63,5 +63,21 @@ class ServerStatusStore(Storage):
             "active_match": str(data.get("active_match") or ""),
         }
 
+    def start_heartbeat(self, interval: float = 60.0) -> None:
+        """writes an immediate status snapshot and refreshes updated_at periodically."""
+        import threading
+
+        def _loop() -> None:
+            while True:
+                try:
+                    data = self.read()
+                    data["updated_at"] = time.time()
+                    self.commit(data)
+                except Exception:
+                    pass
+                time.sleep(interval)
+
+        threading.Thread(target=_loop, daemon=True, name="server-status-heartbeat").start()
+
 
 server_status_store = ServerStatusStore()

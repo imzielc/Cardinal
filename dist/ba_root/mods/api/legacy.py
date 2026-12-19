@@ -343,16 +343,18 @@ def migrate_all_seasons(seasons_dir: Path | None = None) -> int:
         if not child.is_dir() or not child.name.isdigit():
             continue
         try:
-            if migrate_legacy_season(child):
+            did_migrate = migrate_legacy_season(child)
+            if did_migrate:
                 migrated += 1
             sid = child.name
             if sid in seasons_map:
                 entry = seasons_map[sid]
                 bmeta = _read(child / "brackets.json")
                 pl = bmeta.get("placements") or []
-                if pl and not entry.get("champion"):
-                    entry["champion"] = pl[0].get("team", "")
-                    meta_changed = True
+                if pl and (did_migrate or not entry.get("champion") or entry.get("champion") != pl[0].get("team", "")):
+                    if entry.get("stage") == "COMPLETED":
+                        entry["champion"] = pl[0].get("team", "")
+                        meta_changed = True
                 reg = _read(child / "registrations.json")
                 count = len(reg.get("teams") or {})
                 if count and entry.get("team_count") != count:

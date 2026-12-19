@@ -167,6 +167,9 @@ class Load(babase.Plugin):
         tournament.seasons.bootstrap()
         stats.stats.bootstrap()
         tiers.tier_storage.bootstrap()
+        from server.status import server_status_store
+
+        server_status_store.start_heartbeat()
 
         # the tournament manager.
         if int(tournament.seasons.active_season) > 0:
