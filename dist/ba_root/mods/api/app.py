@@ -23,6 +23,13 @@ def run_app() -> None:
     _load_jwt()
     cloudflared.start()
 
+    try:
+        from api.legacy import migrate_all_seasons
+
+        migrate_all_seasons()
+    except Exception as e:
+        print(f"[api] legacy migration check failed: {e}")
+
     app = web.Application(middlewares=[
         cors_middleware,
         error_middleware,

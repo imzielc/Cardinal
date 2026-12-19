@@ -46,8 +46,12 @@ def _is_placeholder_gs(gs: GroupStageSchema) -> bool:
     if not gs.groups:
         return True
     for g in gs.groups.values():
-        for t in g.teams:
+        for t in g.standings:
             if t and t != "Team":
+                return False
+        for s in g.standings_sorted:
+            name = s.get("name") or s.get("id") or ""
+            if name and name != "Team":
                 return False
     return True
 
@@ -111,7 +115,7 @@ def _enrich_team(team: TeamSchema, is_admin: bool, names: dict[str, str], record
     return data
 
 
-def _fallback_placements(sid: str, limit: int = 8) -> list[PlacementSchema]:
+def _fallback_placements(sid: str, limit: int = 16) -> list[PlacementSchema]:
     raw = _read_json(SEASONS_DIR / sid / "stats.json")
     if not raw:
         return []
@@ -685,7 +689,7 @@ async def player_profile(request: web.Request) -> web.Response:
             team_name = Registration(sid).read().players.get(account_id)
         except Exception:
             pass
-        if st is None and not team_name:
+        if not team_name:
             continue
 
         placement = None
@@ -793,9 +797,10 @@ async def season_team_record(request: web.Request) -> web.Response:
         pass
     try:
         gs = brackets.read_gs()
-        for g in gs.groups.values():
-            for r in g.rounds.values():
-                _scan(r.matches.values())
+        if not _is_placeholder_gs(gs):
+            for g in gs.groups.values():
+                for r in g.rounds.values():
+                    _scan(r.matches.values())
     except Exception:
         pass
 
