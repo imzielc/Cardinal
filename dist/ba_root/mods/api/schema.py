@@ -205,7 +205,10 @@ class ServerStatusResponse(BaseSchema):
     tiers_enabled: bool = False
     active_tier_season: str = ""
     ranked_players: int = 0
+    party_name: str = ""
+    max_players: int = 0
     player_count: int = 0
+    players: list[dict] = field(default_factory=list)
     map: str = ""
     mode: str = ""
     active_match: str = ""

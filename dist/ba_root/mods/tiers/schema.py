@@ -57,6 +57,28 @@ def s_tier_cutoff(players: dict[str, PlayerTierSchema]) -> float:
     return max(S_TIER_MIN_RATING, ranked[idx])
 
 
+NEXT_TIER_TARGETS = {
+    Tier.D: (Tier.C, 900.0),
+    Tier.C: (Tier.B, 1200.0),
+    Tier.B: (Tier.A, 1500.0),
+}
+
+
+def next_tier_fields(p: PlayerTierSchema, s_cutoff: float) -> dict:
+    """returns next tier target and remaining points, or nulls for U and S."""
+    if p.tier in (Tier.U, Tier.S):
+        return {"next_tier": None, "next_tier_threshold": None, "next_tier_points": None}
+    if p.tier == Tier.A:
+        nxt, thresh = Tier.S, s_cutoff
+    else:
+        nxt, thresh = NEXT_TIER_TARGETS[p.tier]
+    return {
+        "next_tier": str(nxt),
+        "next_tier_threshold": round(thresh, 1),
+        "next_tier_points": max(0, round(thresh - p.rating)),
+    }
+
+
 @dataclass
 class PlayerTierSchema:
     account_id: str = ""

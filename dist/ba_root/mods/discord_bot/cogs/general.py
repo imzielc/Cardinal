@@ -12,6 +12,7 @@ from discord_bot import runtime
 from discord_bot.client import GameClient
 from discord_bot.helpers import require
 from roles import roles
+from server import config
 from server.enums import Authority, Role
 from server.storage import MODS_DIR
 

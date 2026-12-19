@@ -32,7 +32,7 @@ def list(client: Client):
 def show_stats(client: Client, args: list[str]) -> None:
     """shows the client's or target's tier, rating, archetype, and season info."""
     import time
-    from tiers.schema import Tier
+    from tiers.schema import Tier, next_tier_fields, s_tier_cutoff
     from tiers.storage import tier_storage, tiers_enabled
 
     if not tiers_enabled():
@@ -60,8 +60,14 @@ def show_stats(client: Client, args: list[str]) -> None:
         )
         return
     streak_part = f" | Streak: {p.streak}" if p.streak >= 2 else ""
+    nxt = next_tier_fields(p, s_tier_cutoff(season.players))
+    nxt_part = (
+        f" | +{nxt['next_tier_points']} to [{nxt['next_tier']}]"
+        if nxt["next_tier"]
+        else ""
+    )
     message = (
-        f"{prefix}Tier [{p.tier}] | Rating: {int(p.rating)} | {p.archetype}"
+        f"{prefix}Tier [{p.tier}] | Rating: {int(p.rating)}{nxt_part} | {p.archetype}"
         f" | W-L: {p.wins}-{p.losses}{streak_part}"
         f" | S{season.season_id} ({days_left}d left)"
     )

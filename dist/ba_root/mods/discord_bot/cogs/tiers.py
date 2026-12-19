@@ -8,7 +8,7 @@ import discord
 from discord import Interaction, app_commands
 from discord.ext import commands
 
-from tiers.schema import Tier
+from tiers.schema import Tier, next_tier_fields, s_tier_cutoff
 from tiers.storage import tier_storage, tiers_enabled
 from tournament.link import link
 
@@ -61,7 +61,13 @@ class TierCommands(commands.Cog):
             left = max(0, 5 - player.games_played)
             lines.append(f"Placement: {player.games_played}/5 games ({left} left)")
         else:
-            lines.append(f"Rating: {int(player.rating)} (Best: [{player.best_tier}])")
+            nxt = next_tier_fields(player, s_tier_cutoff(season.players))
+            nxt_txt = (
+                f" | Next: {nxt['next_tier_points']} pts to [{nxt['next_tier']}]"
+                if nxt["next_tier"]
+                else ""
+            )
+            lines.append(f"Rating: {int(player.rating)} (Best: [{player.best_tier}]){nxt_txt}")
             lines.append(f"Role: {player.archetype}")
         lines.append(
             f"Record: {player.wins}W-{player.losses}L-{player.draws}D | "
