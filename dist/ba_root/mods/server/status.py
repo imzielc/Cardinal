@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-import threading
 import time
 
-from server.storage import DATA_DIR, Storage
+from server.storage import DATA_DIR, MODS_DIR, Storage
 
 ONLINE_TTL_SECONDS = 120.0
 HEARTBEAT_SECONDS = 30.0
@@ -20,6 +19,7 @@ class ServerStatusStore(Storage):
     def __init__(self) -> None:
         super().__init__("server_status.json", DATA_DIR)
         self._heartbeat_started = False
+        self._timer = None
 
     def _collect_players(self) -> list[dict]:
         """collects connected clients (must run on the game logic thread)."""
@@ -54,11 +54,13 @@ class ServerStatusStore(Storage):
         party_name = ""
         max_players = 0
         try:
-            import babase
+            import tomllib
 
-            cfg = babase.app.config
-            party_name = str(cfg.get("Party Name") or "")
-            max_players = int(cfg.get("Max Party Size") or 0)
+            toml_path = MODS_DIR.parents[2] / "config.toml"
+            if toml_path.exists():
+                cfg = tomllib.loads(toml_path.read_text(encoding="utf-8"))
+                party_name = str(cfg.get("party_name") or "")
+                max_players = int(cfg.get("max_party_size") or 0)
         except Exception:
             pass
         return party_name, max_players
@@ -129,24 +131,25 @@ class ServerStatusStore(Storage):
         }
 
     def start_heartbeat(self, interval: float = HEARTBEAT_SECONDS) -> None:
-        """writes an immediate status snapshot and refreshes safely on the game thread."""
+        """writes an immediate status snapshot and refreshes via AppTimer on the game thread."""
         if self._heartbeat_started:
             return
         self._heartbeat_started = True
         self.update()
+        try:
+            import babase
+            import bascenev1
 
-        def _loop() -> None:
-            while True:
-                time.sleep(interval)
+            def _tick() -> None:
                 try:
-                    import babase
+                    self.update()
+                except Exception as e:
+                    print(f"[status] update failed: {e}")
 
-                    with babase.ContextRef.empty():
-                        babase.pushcall(self.update, from_other_thread=True)
-                except Exception:
-                    pass
-
-        threading.Thread(target=_loop, daemon=True, name="server-status-heartbeat").start()
+            with babase.ContextRef.empty():
+                self._timer = bascenev1.AppTimer(interval, _tick, repeat=True)
+        except Exception as e:
+            print(f"[status] heartbeat failed to start: {e}")
 
 
 server_status_store = ServerStatusStore()
