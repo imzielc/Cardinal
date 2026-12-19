@@ -116,18 +116,7 @@ def _enrich_team(team: TeamSchema, is_admin: bool, names: dict[str, str], record
 
 
 def _fallback_placements(sid: str, limit: int = 16) -> list[PlacementSchema]:
-    raw = _read_json(SEASONS_DIR / sid / "stats.json")
-    if not raw:
-        return []
-    ordered = sorted(
-        raw.values(),
-        key=lambda s: (s.get("rank", 9999), -s.get("score", 0)),
-    )
-    return [
-        PlacementSchema(rank=idx, team=_clean_name(entry.get("name", "")))
-        for idx, entry in enumerate(ordered[:limit], start=1)
-        if entry.get("name")
-    ]
+    return []
 
 
 def _read_json(path: Path) -> dict:

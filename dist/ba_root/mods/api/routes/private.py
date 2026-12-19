@@ -109,3 +109,19 @@ async def change_uuid(request: web.Request) -> web.Response:
     
     resp = OkResponse(ok=True)
     return web.json_response(resp.to_dict())
+
+
+@route("POST", "/v1/admin/restart", response=OkResponse, auth="required")
+async def restart_api(request: web.Request) -> web.Response:
+    """Schedules a clean self-restart of the API process."""
+    import sys
+
+    require_admin(request)
+    main_mod = sys.modules.get("__main__")
+    fn = getattr(main_mod, "request_reload", None)
+    if fn is None:
+        from api.main import request_reload as fn
+
+    audit.log(_actor(request), "restart_api", {})
+    fn(delay=0.3)
+    return web.json_response(OkResponse(ok=True).to_dict())

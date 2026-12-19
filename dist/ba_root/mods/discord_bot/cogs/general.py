@@ -269,6 +269,37 @@ class GeneralCommands(commands.Cog):
         """
         await self._bounce(interaction, "Stopping the bot...", stop=True)
 
+    @app_commands.command(name="api-restart")
+    @require(Authority.LEADER)
+    async def restart_api(self, interaction: Interaction) -> None:
+        """restart the HTTP API process. leader only."""
+        import urllib.request
+
+        if not config.api.enable:
+            await interaction.response.send_message("API is disabled in config.", ephemeral=True)
+            return
+
+        host = str(config.api.host)
+        port = int(config.api.port)
+        token = str(config.api.get("master_token") or "")
+
+        def _post() -> int:
+            req = urllib.request.Request(
+                f"http://{host}:{port}/v1/admin/restart",
+                method="POST",
+                headers={"Authorization": f"Bearer {token}"},
+            )
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                return resp.status
+
+        await interaction.response.defer(ephemeral=True)
+        try:
+            await asyncio.to_thread(_post)
+        except Exception as e:
+            await interaction.followup.send(f"Failed to restart API: {e}", ephemeral=True)
+            return
+        await interaction.followup.send("Restarting the API...", ephemeral=True)
+
     async def _bounce(
         self, interaction: Interaction, message: str, *, stop: bool = False
     ) -> None:

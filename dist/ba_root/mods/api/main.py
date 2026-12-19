@@ -24,6 +24,19 @@ _RELOAD = False
 _RUNNING = False
 
 
+def request_reload(delay: float = 0.3) -> None:
+    """schedules a clean in-place execv reload of the API process."""
+    global _RELOAD
+    _RELOAD = True
+
+    def _trigger() -> None:
+        time.sleep(delay)
+        if _RUNNING:
+            os.kill(os.getpid(), signal.SIGINT)
+
+    threading.Thread(target=_trigger, daemon=True, name="api-reload-trigger").start()
+
+
 def _snapshot(api_dir: Path) -> dict[str, float]:
     try:
         return {str(p): p.stat().st_mtime for p in api_dir.rglob("*.py")}

@@ -278,6 +278,9 @@ def migrate_legacy_season(season_dir: Path) -> bool:
         if rounds_dir.exists():
             shutil.copytree(rounds_dir, backup_dir / "rounds", dirs_exist_ok=True)
 
+    # compute placements BEFORE removing old flat knockout files
+    placements = load_legacy_placements(season_dir)
+
     # write modern group-stage.json
     if has_gs:
         gs = load_legacy_group_stage(season_dir)
@@ -294,7 +297,6 @@ def migrate_legacy_season(season_dir: Path) -> bool:
                 old_file.unlink()
 
     # write modern brackets.json
-    placements = load_legacy_placements(season_dir)
     new_meta = {
         "mode": "SINGLE_ELIMINATION",
         "started": True,
@@ -326,6 +328,42 @@ def migrate_legacy_season(season_dir: Path) -> bool:
     return True
 
 
+def _placements_from_modern_main_stage(season_dir: Path) -> list[PlacementSchema]:
+    """repairs empty placements on an already-migrated single-elim season."""
+    ms_dir = season_dir / "rounds" / "main-stage"
+    if not ms_dir.exists():
+        return []
+    placements: list[PlacementSchema] = []
+    seen: set[str] = set()
+
+    def _add(rank: int, name: str | None) -> None:
+        if name and name not in seen:
+            seen.add(name)
+            placements.append(PlacementSchema(rank=rank, team=name))
+
+    def _wl(match: dict) -> tuple[str | None, str | None]:
+        wi = match.get("winner_idx")
+        teams = match.get("teams") or []
+        if wi is None or len(teams) < 2:
+            return None, None
+        return teams[wi].get("name"), teams[1 - wi].get("name")
+
+    finals = (_read(ms_dir / "finals.json").get("matches") or {})
+    w, l = _wl(finals.get("FINALS") or {})
+    _add(1, w)
+    _add(2, l)
+    w3, l3 = _wl(finals.get("THIRD_PLACE") or {})
+    _add(3, w3)
+    _add(4, l3)
+
+    for slug, rank in (("quarter-finals", 5), ("round-of-16", 9)):
+        matches = (_read(ms_dir / f"{slug}.json").get("matches") or {})
+        for m in matches.values():
+            _, loser = _wl(m)
+            _add(rank, loser)
+    return placements
+
+
 def migrate_all_seasons(seasons_dir: Path | None = None) -> int:
     """runs one-time migration across all numeric season folders."""
     from tournament.storage import SEASONS_DIR
@@ -351,6 +389,13 @@ def migrate_all_seasons(seasons_dir: Path | None = None) -> int:
                 entry = seasons_map[sid]
                 bmeta = _read(child / "brackets.json")
                 pl = bmeta.get("placements") or []
+                if not pl and bmeta.get("status") == "COMPLETED":
+                    repaired = _placements_from_modern_main_stage(child)
+                    if repaired:
+                        pl = [p.to_dict() for p in repaired]
+                        bmeta["placements"] = pl
+                        _write_json(child / "brackets.json", bmeta)
+                        print(f"[api] repaired placements for season {sid}")
                 if pl and (did_migrate or not entry.get("champion") or entry.get("champion") != pl[0].get("team", "")):
                     if entry.get("stage") == "COMPLETED":
                         entry["champion"] = pl[0].get("team", "")
