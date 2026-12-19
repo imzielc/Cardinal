@@ -41,6 +41,21 @@ TIER_COLORS: dict[Tier, tuple[float, float, float]] = {
     Tier.U: (0.55, 0.55, 0.60),
 }
 
+S_TIER_MIN_RATING = 1850.0
+S_TIER_TOP_PERCENT = 0.10
+
+
+def s_tier_cutoff(players: dict[str, PlayerTierSchema]) -> float:
+    """minimum rating required for S tier based on top-percent cap."""
+    ranked = sorted(
+        (p.rating for p in players.values() if p.games_played >= 5),
+        reverse=True,
+    )
+    if len(ranked) < 10:
+        return S_TIER_MIN_RATING
+    idx = max(0, int(len(ranked) * S_TIER_TOP_PERCENT) - 1)
+    return max(S_TIER_MIN_RATING, ranked[idx])
+
 
 @dataclass
 class PlayerTierSchema:

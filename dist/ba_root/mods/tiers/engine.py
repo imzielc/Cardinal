@@ -10,11 +10,14 @@ import babase
 import bascenev1
 
 from tiers.schema import (
+    S_TIER_MIN_RATING,
+    S_TIER_TOP_PERCENT,
     TIER_COLORS,
     TIER_ORDER,
     Archetype,
     PlayerTierSchema,
     Tier,
+    s_tier_cutoff as _s_tier_cutoff,
 )
 from tiers.storage import tier_storage, tiers_enabled
 from tiers.tracker import RoundPlayerEvents, tracker
@@ -23,8 +26,6 @@ MIN_PLAYERS_TO_RATE = 3
 PLACEMENT_GAMES = 5
 HYSTERESIS = 45.0
 STREAK_THRESHOLD = 3
-S_TIER_MIN_RATING = 1850.0
-S_TIER_TOP_PERCENT = 0.10
 
 
 def _compute_tier(rating: float, current_tier: Tier, games_played: int, s_cutoff: float) -> Tier:
@@ -81,17 +82,6 @@ def _compute_archetype(p: PlayerTierSchema) -> str:
     if len(vals) > 1 and vals[0] - vals[1] < 2.0:
         return Archetype.ALL_ROUNDER
     return best_arch
-
-
-def _s_tier_cutoff(players: dict[str, PlayerTierSchema]) -> float:
-    ranked = sorted(
-        (p.rating for p in players.values() if p.games_played >= PLACEMENT_GAMES),
-        reverse=True,
-    )
-    if len(ranked) < 10:
-        return S_TIER_MIN_RATING
-    idx = max(0, int(len(ranked) * S_TIER_TOP_PERCENT) - 1)
-    return max(S_TIER_MIN_RATING, ranked[idx])
 
 
 def _lobby_average_rating(players: list) -> tuple[float, int]:

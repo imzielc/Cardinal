@@ -6,7 +6,7 @@ from pathlib import Path
 from aiohttp import web
 
 from server.enums import TournamentStage
-from tiers.schema import PlayerTierSchema, Tier, TierSeasonSchema
+from tiers.schema import PlayerTierSchema, Tier, TierSeasonSchema, s_tier_cutoff
 from tiers.storage import SEASONS_ARCHIVE_DIR, tier_storage, tiers_enabled
 from tournament import seasons as seasons_storage
 from tournament.brackets import Brackets
@@ -250,6 +250,27 @@ def _build_rounds(sid: str, brackets: Brackets, meta) -> dict:
     ).to_dict()
 
 
+_NEXT_TIER_TARGETS = {
+    Tier.D: (Tier.C, 900.0),
+    Tier.C: (Tier.B, 1200.0),
+    Tier.B: (Tier.A, 1500.0),
+}
+
+
+def _next_tier_fields(p: PlayerTierSchema, s_cutoff: float) -> dict:
+    if p.tier in (Tier.U, Tier.S):
+        return {"next_tier": None, "next_tier_threshold": None, "next_tier_points": None}
+    if p.tier == Tier.A:
+        nxt, thresh = Tier.S, s_cutoff
+    else:
+        nxt, thresh = _NEXT_TIER_TARGETS[p.tier]
+    return {
+        "next_tier": str(nxt),
+        "next_tier_threshold": round(thresh, 1),
+        "next_tier_points": max(0, round(thresh - p.rating)),
+    }
+
+
 def _tier_player_with_rank(players: dict[str, PlayerTierSchema], account_id: str) -> dict | None:
     target = players.get(account_id)
     if target is None:
@@ -260,11 +281,13 @@ def _tier_player_with_rank(players: dict[str, PlayerTierSchema], account_id: str
         for aid, p in players.items()
         if aid != account_id and (p.tier != Tier.U, p.rating, p.wins) > target_key
     )
+    s_cutoff = s_tier_cutoff(players)
     data = target.to_dict()
     data["name"] = _clean_name(target.name)
     data["rank"] = rank
     data["win_rate"] = round((target.wins / target.games_played) * 100, 1) if target.games_played else 0.0
     data["kd"] = round(target.kills / max(1, target.deaths), 2)
+    data.update(_next_tier_fields(target, s_cutoff))
     return data
 
 
@@ -460,6 +483,7 @@ def _format_tier_players(
         key=lambda p: (p.tier != Tier.U, p.rating, p.wins),
         reverse=True,
     )
+    s_cutoff = s_tier_cutoff(players)
     out = []
     for idx, p in enumerate(ordered, start=1):
         if tier_filter and str(p.tier).upper() != tier_filter:
@@ -472,6 +496,7 @@ def _format_tier_players(
         d["rank"] = idx
         d["win_rate"] = round((p.wins / p.games_played) * 100, 1) if p.games_played else 0.0
         d["kd"] = round(p.kills / max(1, p.deaths), 2)
+        d.update(_next_tier_fields(p, s_cutoff))
         out.append(d)
         if limit > 0 and len(out) >= limit:
             break
@@ -561,13 +586,10 @@ async def tier_season_detail(request: web.Request) -> web.Response:
 async def tier_player(request: web.Request) -> web.Response:
     """Single player tier record for the active tier season."""
     account_id = request.match_info["account_id"]
-    player = tier_storage.get_player(account_id)
-    if player is None:
+    snap = tier_storage.get_season_snapshot()
+    data = _tier_player_with_rank(snap.players, account_id)
+    if data is None:
         raise web.HTTPNotFound(reason="No tier record for this account.")
-    data = player.to_dict()
-    data["name"] = _clean_name(player.name)
-    data["win_rate"] = round((player.wins / player.games_played) * 100, 1) if player.games_played else 0.0
-    data["kd"] = round(player.kills / max(1, player.deaths), 2)
     return web.json_response(data)
 
 
