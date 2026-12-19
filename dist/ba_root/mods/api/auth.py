@@ -8,9 +8,51 @@ from server import config
 JWT_ALG = "HS256"
 JWT_TTL_SECONDS = 30 * 24 * 3600
 REFRESH_THROTTLE_SECONDS = 60
+LOGIN_WINDOW_SECONDS = 300
+LOGIN_MAX_FAILURES = 5
+LINK_THROTTLE_SECONDS = 30
 
 _JWT = None
 _refresh_last: dict[str, float] = {}
+_login_failures: dict[str, list[float]] = {}
+_link_last: dict[str, float] = {}
+
+
+def login_retry_after(ip: str) -> float:
+    """seconds remaining if ip exceeded failed secret-code attempts, else 0."""
+    now = time.monotonic()
+    cutoff = now - LOGIN_WINDOW_SECONDS
+    recent = [t for t in _login_failures.get(ip, ()) if t > cutoff]
+    if recent:
+        _login_failures[ip] = recent
+    else:
+        _login_failures.pop(ip, None)
+    if len(recent) >= LOGIN_MAX_FAILURES:
+        return max(1.0, (recent[0] + LOGIN_WINDOW_SECONDS) - now)
+    return 0.0
+
+
+def note_login_failure(ip: str) -> None:
+    now = time.monotonic()
+    cutoff = now - LOGIN_WINDOW_SECONDS
+    recent = [t for t in _login_failures.get(ip, ()) if t > cutoff]
+    recent.append(now)
+    _login_failures[ip] = recent
+
+
+def clear_login_failures(ip: str) -> None:
+    _login_failures.pop(ip, None)
+
+
+def note_link_request(discord_id: str) -> float:
+    """returns seconds left before the user may request another link code, else 0."""
+    now = time.monotonic()
+    last = _link_last.get(discord_id, 0.0)
+    wait = (last + LINK_THROTTLE_SECONDS) - now
+    if wait > 0:
+        return wait
+    _link_last[discord_id] = now
+    return 0.0
 
 
 def _load_jwt():

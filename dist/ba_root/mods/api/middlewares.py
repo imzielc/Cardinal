@@ -57,8 +57,12 @@ async def cache_middleware(request: web.Request, handler):
         and "gzip" in request.headers.get("Accept-Encoding", "")
     ):
         response.enable_compression()
-    if request.get("auth") is not None:
+    if (
+        request.get("auth") is not None
+        or request.path.startswith(("/v1/auth/", "/v1/me/", "/v1/admin/"))
+    ):
         response.headers["Cache-Control"] = "private, no-store"
+        response.headers["Pragma"] = "no-cache"
     elif "Cache-Control" not in response.headers:
         response.headers["Cache-Control"] = "public, max-age=30"
     return response

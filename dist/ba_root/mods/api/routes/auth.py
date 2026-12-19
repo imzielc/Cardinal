@@ -53,9 +53,25 @@ def _set_session_cookie(response: web.Response, token: str) -> None:
     response.set_cookie("admin_session", token, **kwargs)
 
 
+def _client_ip(request: web.Request) -> str:
+    cf = request.headers.get("CF-Connecting-IP", "").strip()
+    if cf:
+        return cf
+    xff = request.headers.get("X-Forwarded-For", "").split(",")[0].strip()
+    return xff or request.remote or "unknown"
+
+
 @route("POST", "/v1/auth/login", body=LoginRequest, response=LoginResponse)
 async def login(request: web.Request) -> web.Response:
     """Logs in with the secret code from config."""
+    ip = _client_ip(request)
+    wait = auth_lib.login_retry_after(ip)
+    if wait > 0:
+        return web.json_response(
+            {"error": "rate_limited", "retry_after": round(wait, 1)},
+            status=429,
+        )
+
     try:
         body = await request.json()
     except Exception:
@@ -69,7 +85,10 @@ async def login(request: web.Request) -> web.Response:
 
     stored = str(config.api.get("secret_code") or "")
     if not auth_lib.verify_secret_code(code, stored):
+        auth_lib.note_login_failure(ip)
         return web.json_response({"error": "invalid_secret_code"}, status=401)
+
+    auth_lib.clear_login_failures(ip)
 
     token = auth_lib.issue_jwt(sub="secret", kind="secret", is_admin=True)
     resp = LoginResponse(token=token, kind="secret")
@@ -237,6 +256,13 @@ async def link_request(request: web.Request) -> web.Response:
                 "message": "This Discord account is already linked to a game account.",
             },
             status=400,
+        )
+
+    wait = auth_lib.note_link_request(discord_id)
+    if wait > 0:
+        return web.json_response(
+            {"error": "rate_limited", "retry_after": round(wait, 1)},
+            status=429,
         )
 
     code = link.issue_code(discord_id)
