@@ -5,3 +5,4 @@ CONTEXT.md
 opencode.jsonc
 __pycache__/
 *.pyc
+MIGRATION_1_8.md
