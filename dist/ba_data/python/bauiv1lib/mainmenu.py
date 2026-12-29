@@ -2,12 +2,12 @@
 #
 """Implements the main menu window."""
 
-from __future__ import annotations
-
 from typing import TYPE_CHECKING, override
 import logging
 
 import bauiv1 as bui
+from bauiv1 import _classicassets
+from bauiv1 import _uiv1assets
 import bascenev1 as bs
 
 if TYPE_CHECKING:
@@ -27,6 +27,10 @@ class MainMenuWindow(bui.MainWindow):
         # Preload some modules we use in a background thread so we won't
         # have a visual hitch when the user taps them.
         bui.app.threadpool.submit_no_wait(self._preload_modules)
+
+        # Same for host-ui, which our in-game and party menus use.
+        if bui.app.classic is not None:
+            bui.app.classic.preload_host_ui()
 
         bui.set_analytics_screen('Main Menu')
         self._show_remote_app_info_on_first_launch()
@@ -55,12 +59,20 @@ class MainMenuWindow(bui.MainWindow):
         self._height = 100.0
         self._demo_menu_button: bui.Widget | None = None
         self._gather_button: bui.Widget | None = None
+        self._gather_title: bui.Widget | None = None
+        self._gather_warning_shown: bool | None = None
         self._play_button: bui.Widget | None = None
         self._watch_button: bui.Widget | None = None
         self._how_to_play_button: bui.Widget | None = None
         self._credits_button: bui.Widget | None = None
 
         self._refresh()
+
+        # Flag the gather button while we lack local-network permission
+        # (Android 17+), and keep that current.
+        self._gather_warning_timer = bui.AppTimer(
+            1.0, bui.WeakCallStrict(self._update_gather_warning), repeat=True
+        )
 
     @override
     def get_main_window_state(self) -> bui.MainWindowState:
@@ -91,10 +103,21 @@ class MainMenuWindow(bui.MainWindow):
         import bauiv1lib.account.settings as _unused5
         import bauiv1lib.credits as _unused6
         import bauiv1lib.help as _unused7
-        import bauiv1lib.settings.allsettings as _unused8
+        import bauiv1lib.settings.allsettingsdocui as _unused8
         import bauiv1lib.gather as _unused9
         import bauiv1lib.watch as _unused10
-        import bauiv1lib.play as _unused11
+        import bauiv1lib.playdocui as _unused11
+
+        # Co-op campaigns get built on first use and need all of these.
+        import bascenev1lib.game.onslaught as _unused12
+        import bascenev1lib.game.football as _unused13
+        import bascenev1lib.game.runaround as _unused14
+        import bascenev1lib.game.thelaststand as _unused15
+        import bascenev1lib.game.race as _unused16
+        import bascenev1lib.game.targetpractice as _unused17
+        import bascenev1lib.game.meteorshower as _unused18
+        import bascenev1lib.game.easteregghunt as _unused19
+        import bascenev1lib.game.ninjafight as _unused20
 
     def _show_remote_app_info_on_first_launch(self) -> None:
         app = bui.app
@@ -107,16 +130,28 @@ class MainMenuWindow(bui.MainWindow):
             try:
                 force_test = False
                 bs.get_local_active_input_devices_count()
-                if (
+                show = (
                     (app.env.tv or app.classic.platform == 'mac')
                     and bui.app.config.get('launchCount', 0) <= 1
-                ) or force_test:
+                ) or force_test
+                # __PUBSYNC_STRIP_BEGIN__
+                # Never nag ourselves. Developer builds run on fresh
+                # configs constantly -- every new `test_game_run
+                # --instance` silo starts at launchCount 1 -- so this
+                # would fire on essentially every run, and it lands
+                # modally over whatever is being tested 2.5s in,
+                # swallowing clicks aimed past it. Set `force_test`
+                # above if you actually want to see it.
+                if app.env.developer_build:
+                    show = False
+                # __PUBSYNC_STRIP_END__
+                if show:
 
                     def _check_show_bs_remote_window() -> None:
                         try:
                             from bauiv1lib.getremote import GetBSRemoteWindow
 
-                            bui.getsound('swish').play()
+                            bui.play_swish()
                             GetBSRemoteWindow()
                         except Exception:
                             logging.exception(
@@ -182,11 +217,13 @@ class MainMenuWindow(bui.MainWindow):
                 v_align='top',
             )
 
+        # On iOS, soft-quit support means iPad, where quitting closes our
+        # window (a standard action there); iPhone apps must never quit.
         self._have_quit_button = app.classic.platform in (
             'windows',
             'mac',
             'linux',
-        )
+        ) or (app.classic.platform == 'ios' and app.env.supports_soft_quit)
 
         if not classic.did_menu_intro:
             self._tdelay = 1.6
@@ -279,12 +316,10 @@ class MainMenuWindow(bui.MainWindow):
                 autoselect=True,
                 color=(0.45, 0.55, 0.45),
                 textcolor=(0.7, 0.8, 0.7),
-                label=bui.Lstr(
-                    resource=(
-                        'modeArcadeText'
-                        if variant is vart.ARCADE
-                        else 'modeDemoText'
-                    )
+                label=(
+                    _classicassets.strings.main_menu.mode_arcade
+                    if variant is vart.ARCADE
+                    else _classicassets.strings.main_menu.mode_demo
                 ),
                 transition_delay=demo_menu_delay,
                 on_activate_call=self.main_window_back,
@@ -315,19 +350,23 @@ class MainMenuWindow(bui.MainWindow):
             transition_delay=thistdelay,
             on_activate_call=self._gather_press,
         )
-        bui.textwidget(
+        # (We append a warning emoji to this while we lack local-network
+        # permission; see _update_gather_warning.)
+        self._gather_title = bui.textwidget(
             parent=self._root_widget,
             position=(h, v + side_button_height * side_button_scale * 0.25),
             size=(0, 0),
-            scale=0.75,
+            scale=0.675,
             transition_delay=thistdelay,
             draw_controller=self._gather_button,
             color=(0.75, 1.0, 0.7),
             maxwidth=side_button_width * side_button_scale * 0.8,
-            text=bui.Lstr(resource='gatherWindow.titleText'),
+            text=_classicassets.strings.gather.title,
             h_align='center',
             v_align='center',
         )
+        self._gather_warning_shown = None
+        self._update_gather_warning()
         icon_size = side_button_width * side_button_scale * 0.63
         bui.imagewidget(
             parent=self._root_widget,
@@ -340,7 +379,7 @@ class MainMenuWindow(bui.MainWindow):
                 + 0.65 * side_button_height * side_button_scale
                 - 0.5 * icon_size,
             ),
-            texture=bui.gettexture('usersButton'),
+            texture=_uiv1assets.textures.users_button.get(),
         )
         thistdelay = self._tdelay + td1 * self._t_delay_inc
 
@@ -359,7 +398,7 @@ class MainMenuWindow(bui.MainWindow):
             size=(side_button_2_width, side_button_2_height * 2.0),
             button_type='square',
             scale=side_button_2_scale,
-            label=bui.Lstr(resource=f'{self._r}.howToPlayText'),
+            label=_classicassets.strings.main_menu.how_to_play,
             transition_delay=thistdelay,
             on_activate_call=self._howtoplay,
         )
@@ -382,7 +421,7 @@ class MainMenuWindow(bui.MainWindow):
             autoselect=self._use_autoselect,
             scale=play_button_scale,
             text_res_scale=2.0,
-            label=bui.Lstr(resource='playText'),
+            label=_classicassets.strings.ui.play,
             transition_delay=thistdelay,
             on_activate_call=self._play_press,
         )
@@ -416,12 +455,12 @@ class MainMenuWindow(bui.MainWindow):
             parent=self._root_widget,
             position=(h, v + side_button_height * side_button_scale * 0.25),
             size=(0, 0),
-            scale=0.75,
+            scale=0.675,
             transition_delay=thistdelay,
             color=(0.75, 1.0, 0.7),
             draw_controller=self._watch_button,
             maxwidth=side_button_width * side_button_scale * 0.8,
-            text=bui.Lstr(resource='watchWindow.titleText'),
+            text=_classicassets.strings.watch.title,
             h_align='center',
             v_align='center',
         )
@@ -437,7 +476,7 @@ class MainMenuWindow(bui.MainWindow):
                 + 0.65 * side_button_height * side_button_scale
                 - 0.5 * icon_size,
             ),
-            texture=bui.gettexture('tv'),
+            texture=_uiv1assets.textures.tv.get(),
         )
 
         # Credits button.
@@ -460,7 +499,7 @@ class MainMenuWindow(bui.MainWindow):
             ),
             scale=side_button_2_scale,
             autoselect=self._use_autoselect,
-            label=bui.Lstr(resource=f'{self._r}.creditsText'),
+            label=_classicassets.strings.main_menu.credits,
             transition_delay=thistdelay,
             on_activate_call=self._credits,
         )
@@ -477,12 +516,13 @@ class MainMenuWindow(bui.MainWindow):
                 position=(h + 4.0, v),
                 size=(side_button_2_width, side_button_2_height),
                 scale=side_button_2_scale,
-                label=bui.Lstr(
-                    resource=self._r
-                    + (
-                        '.quitText'
-                        if 'Mac' in app.classic.legacy_user_agent_string
-                        else '.exitGameText'
+                label=(
+                    _classicassets.strings.main_menu.quit
+                    if 'Mac' in app.classic.legacy_user_agent_string
+                    else (
+                        _classicassets.strings.main_menu.close_game
+                        if app.classic.platform == 'ios'
+                        else _classicassets.strings.main_menu.exit_game
                     )
                 ),
                 on_activate_call=self._quit,
@@ -542,10 +582,47 @@ class MainMenuWindow(bui.MainWindow):
             lambda: HelpWindow(origin_widget=self._how_to_play_button),
         )
 
+    def _update_gather_warning(self) -> None:
+        from bauiv1lib.localnetwork import local_network_permission_missing
+
+        if not self._gather_title:
+            return
+        missing = local_network_permission_missing()
+        if missing != self._gather_warning_shown:
+            self._gather_warning_shown = missing
+            title = _classicassets.strings.gather.title
+            bui.textwidget(
+                edit=self._gather_title,
+                text=(
+                    bui.LangStr.join([title, bui.LangStr.from_text('⚠️')], ' ')
+                    if missing
+                    else title
+                ),
+            )
+
     def _gather_press(self) -> None:
+        from bauiv1lib.localnetwork import (
+            local_network_permission_missing,
+            show_local_network_permission_dialog,
+        )
+
+        # Lacking local-network permission? Explain and offer to request
+        # it first; 'Not Now' carries on into the gather window.
+        if local_network_permission_missing():
+            show_local_network_permission_dialog(
+                origin_widget=self._gather_button,
+                on_continue=bui.WeakCallStrict(self._open_gather_window),
+            )
+            return
+        self._open_gather_window()
+
+    def _open_gather_window(self) -> None:
         # pylint: disable=cyclic-import
         from bauiv1lib.gather import GatherWindow
 
+        # The dialog path calls us later; make sure we're still in charge.
+        if not self.main_window_has_control():
+            return
         self.main_window_replace(
             lambda: GatherWindow(origin_widget=self._gather_button)
         )
@@ -560,8 +637,13 @@ class MainMenuWindow(bui.MainWindow):
 
     def _play_press(self) -> None:
         # pylint: disable=cyclic-import
-        from bauiv1lib.play import PlayWindow
+        from bauiv1lib.playdocui import PlayController, Root
 
         self.main_window_replace(
-            lambda: PlayWindow(origin_widget=self._play_button)
+            lambda: PlayController().create_window(
+                Root(),
+                origin_widget=self._play_button,
+                auxiliary_style=False,
+            ),
+            extra_type_id=PlayController.get_window_extra_type_id(),
         )

@@ -2,8 +2,7 @@
 #
 """Popup window/menu related functionality."""
 
-from __future__ import annotations
-
+import warnings
 import weakref
 from typing import TYPE_CHECKING, override
 
@@ -11,6 +10,10 @@ import bauiv1 as bui
 
 if TYPE_CHECKING:
     from typing import Any, Sequence, Callable, Literal
+
+# How wide a popup menu grows to fit its labels before they get
+# squished instead (what the old 230 default floor's 1.5x cap gave).
+_DEFAULT_MENU_MAX_WIDTH = 345.0
 
 
 class PopupWindow:
@@ -35,6 +38,22 @@ class PopupWindow:
         darken_behind: bool = True,
     ):
         # pylint: disable=too-many-locals
+
+        # Unique-per-instance prefix for widget ids -- the popup
+        # analogue of MainWindow.main_window_id_prefix, and the same
+        # `_idprefix` several popups already roll by hand (which is why
+        # we leave theirs alone if they set it before calling us).
+        #
+        # Popups are the surface automation has the most trouble
+        # reaching: they are modal, they appear unbidden, and several
+        # can be onscreen at once, so labels alone are often ambiguous.
+        # Subclasses should id at least their close/action buttons as
+        # f'{self._idprefix}|<thing>'.
+        if not hasattr(self, '_idprefix'):
+            self._idprefix = bui.app.ui_v1.new_id_prefix(
+                type(self).__name__.lower()
+            )
+
         if focus_size is None:
             focus_size = size
 
@@ -84,10 +103,6 @@ class PopupWindow:
             (focus_position[1] + focus_size[1] * 0.5) - (size[1] * 0.5)
         ) * scale
 
-        # NOTE: We do NOT need to suppress main-window-recreates here
-        # (like regular windows do) since we are always in the overlay
-        # stack and thus aren't affected by main-window recreation.
-
         self.root_widget = bui.containerwidget(
             transition='in_scale',
             scale=scale,
@@ -105,6 +120,13 @@ class PopupWindow:
         # Complain if we outlive our root widget.
         bui.app.ui_v1.add_ui_cleanup_check(self, self.root_widget)
 
+        # We live in the overlay stack, so main-window recreates don't
+        # touch us - but they do replace whatever opened us (a menu
+        # button and its callbacks), leaving us wired to dead ui that
+        # would quietly drop a pick. Hold them off until we're fully
+        # gone; the recreate then sees selection back where we came from.
+        bui.app.ui_v1.suppress_window_recreates_while_alive(self.root_widget)
+
     def on_popup_cancel(self) -> None:
         """Called when the popup is canceled.
 
@@ -113,21 +135,43 @@ class PopupWindow:
         """
 
 
+def popup_menu_default_scale() -> float:
+    """Scale popup menus get at the current ui-scale unless told otherwise."""
+    uiscale = bui.app.ui_v1.uiscale
+    return (
+        2.3
+        if uiscale is bui.UIScale.SMALL
+        else 1.65 if uiscale is bui.UIScale.MEDIUM else 1.23
+    )
+
+
 class PopupMenuWindow(PopupWindow):
-    """A menu built using popup-window functionality."""
+    """A menu built using popup-window functionality.
+
+    Pass None for ``current_choice`` for a menu with no current value
+    (a list of things to do rather than values to pick from): nothing
+    is drawn as current and selection starts at the first pickable
+    choice.
+
+    Pass False for ``pick_sounds`` when whatever a pick does makes its
+    own sound (doc-ui menus, whose picked actions sound as button
+    presses would): the menu then plays nothing for clicks on or picks
+    of its items. Canceling it still swishes.
+    """
 
     def __init__(
         self,
         position: tuple[float, float],
         choices: Sequence[str],
-        current_choice: str,
+        current_choice: str | None,
         *,
         delegate: Any = None,
         width: float = 230.0,
         maxwidth: float | None = None,
         scale: float = 1.0,
         choices_disabled: Sequence[str] | None = None,
-        choices_display: Sequence[bui.Lstr] | None = None,
+        choices_display: Sequence[bui.Lstr | bui.LangStr] | None = None,
+        pick_sounds: bool = True,
     ):
         # FIXME: Clean up a bit.
         # pylint: disable=too-many-branches
@@ -142,17 +186,29 @@ class PopupMenuWindow(PopupWindow):
         for choice_display in choices_display:
             choices_display_fin.append(choice_display.evaluate())
 
+        # The cap is independent of the floor: a narrow floor only
+        # means short option sets get a snug menu, not that long labels
+        # get squished.
         if maxwidth is None:
-            maxwidth = width * 1.5
+            maxwidth = _DEFAULT_MENU_MAX_WIDTH
 
         self._transitioning_out = False
+        self._pick_sounds = pick_sounds
         self._choices = list(choices)
         self._choices_display = list(choices_display_fin)
-        self._current_choice = current_choice
         self._choices_disabled = list(choices_disabled)
         self._done_building = False
         if not choices:
             raise TypeError('Must pass at least one choice')
+
+        # The choice drawn as current (if any) vs the one selection
+        # starts on and a pick reports.
+        highlight_choice = current_choice
+        if current_choice is None:
+            current_choice = next(
+                (c for c in choices if c not in choices_disabled), choices[0]
+            )
+        self._current_choice: str = current_choice
         self._width = width
         self._scale = scale
         if len(choices) > 8:
@@ -175,7 +231,9 @@ class PopupMenuWindow(PopupWindow):
                     min(
                         maxwidth,
                         bui.get_string_width(
-                            choice_display_name, suppress_warning=True
+                            choice_display_name,
+                            suppress_warning=True,
+                            suppress_logic_thread_warning=True,
                         ),
                     )
                     + 75,
@@ -186,7 +244,9 @@ class PopupMenuWindow(PopupWindow):
                     min(
                         maxwidth,
                         bui.get_string_width(
-                            choice_display_name, suppress_warning=True
+                            choice_display_name,
+                            suppress_warning=True,
+                            suppress_logic_thread_warning=True,
                         ),
                     )
                     + 60,
@@ -223,6 +283,7 @@ class PopupMenuWindow(PopupWindow):
             self._columnwidget = bui.columnwidget(
                 parent=self._offset_widget, border=2, margin=0
             )
+        self._choice_widgets: dict[str, bui.Widget] = {}
         for index, choice in enumerate(choices):
             if len(choices_display_fin) == len(choices):
                 choice_display_name = choices_display_fin[index]
@@ -234,12 +295,13 @@ class PopupMenuWindow(PopupWindow):
                 size=(self._width - 40, 28),
                 on_select_call=bui.CallStrict(self._select, index),
                 click_activate=True,
+                enable_sound=self._pick_sounds,
                 color=(
                     (0.5, 0.5, 0.5, 0.5)
                     if inactive
                     else (
                         (0.5, 1, 0.5, 1)
-                        if choice == self._current_choice
+                        if choice == highlight_choice
                         else (0.8, 0.8, 0.8, 1.0)
                     )
                 ),
@@ -252,6 +314,7 @@ class PopupMenuWindow(PopupWindow):
                 glow_type='uniform',
             )
             bui.widget(edit=wdg, allow_preserve_selection=False)
+            self._choice_widgets[choice] = wdg
 
             if choice == self._current_choice:
                 bui.containerwidget(
@@ -269,7 +332,8 @@ class PopupMenuWindow(PopupWindow):
             self._current_choice = self._choices[index]
 
     def _activate(self) -> None:
-        bui.getsound('swish').play()
+        if self._pick_sounds:
+            bui.play_swish()
         bui.apptimer(0.05, self._transition_out)
         delegate = self._getdelegate()
         if delegate is not None:
@@ -279,6 +343,16 @@ class PopupMenuWindow(PopupWindow):
                 delegate.popup_menu_selected_choice, self, self._current_choice
             )
             bui.apptimer(0, call)
+
+    def get_choice_widget(self, choice: str) -> bui.Widget | None:
+        """The widget showing a choice (None if gone or not a choice).
+
+        Still valid when the delegate hears of a selection (the menu
+        transitions out just after), so it can be an ``origin_widget``
+        for a window the choice opens.
+        """
+        wdg = self._choice_widgets.get(choice)
+        return wdg if wdg else None
 
     def _getdelegate(self) -> Any:
         return None if self._delegate is None else self._delegate()
@@ -296,7 +370,7 @@ class PopupMenuWindow(PopupWindow):
     @override
     def on_popup_cancel(self) -> None:
         if not self._transitioning_out:
-            bui.getsound('swish').play()
+            bui.play_swish()
         self._transition_out()
 
 
@@ -317,26 +391,42 @@ class PopupMenu:
         on_value_change_call: Callable[[str], Any] | None = None,
         opening_call: Callable[[], Any] | None = None,
         closing_call: Callable[[], Any] | None = None,
-        width: float = 230.0,
+        width: float = 100.0,
         maxwidth: float | None = None,
         scale: float | None = None,
         choices_disabled: Sequence[str] | None = None,
-        choices_display: Sequence[bui.Lstr] | None = None,
+        choices_display: Sequence[bui.Lstr | bui.LangStr] | None = None,
         button_size: tuple[float, float] = (160.0, 50.0),
         autoselect: bool = True,
+        transition_delay: float | None = None,
+        transition_type: Literal['in_left', 'scale'] | None = None,
+        clean_layout: bool = False,
+        better_bg_fit: bool | None = None,
     ):
+        """Create a popup menu.
+
+        Note that ``width`` is only a floor; the menu grows to fit its
+        widest choice. The transition args and ``clean_layout`` are
+        handed straight to its button (see :func:`bauiv1.buttonwidget`).
+        ``better_bg_fit`` is a deprecated alias of ``clean_layout`` and
+        will be removed when api 9 support ends.
+        """
+        # REMOVE WHEN API 9 SUPPORT ENDS.
+        if better_bg_fit is not None:
+            warnings.warn(
+                'PopupMenu\'s better_bg_fit arg will be removed when api 9'
+                ' support ends; use clean_layout instead.',
+                DeprecationWarning,
+                stacklevel=2,
+            )
+            clean_layout = better_bg_fit
         if choices_disabled is None:
             choices_disabled = []
         if choices_display is None:
             choices_display = []
         assert bui.app.classic is not None
-        uiscale = bui.app.ui_v1.uiscale
         if scale is None:
-            scale = (
-                2.3
-                if uiscale is bui.UIScale.SMALL
-                else 1.65 if uiscale is bui.UIScale.MEDIUM else 1.23
-            )
+            scale = popup_menu_default_scale()
         if current_choice not in choices:
             current_choice = None
         self._choices = list(choices)
@@ -365,7 +455,14 @@ class PopupMenu:
             size=self._button_size,
             scale=1.0,
             label='',
+            # Reads as a menu: choice at the left, popup indicator at
+            # the right.
+            text_h_align='left',
+            accessory='popup',
             on_activate_call=lambda: bui.apptimer(0, self._make_popup),
+            transition_delay=transition_delay,
+            transition_type=transition_type,
+            clean_layout=clean_layout,
         )
         self._on_value_change_call = None  # Don't wanna call for initial set.
         self._opening_call = opening_call
@@ -374,6 +471,18 @@ class PopupMenu:
         self.set_choice(self._current_choice)
         self._on_value_change_call = on_value_change_call
         self._window_widget: bui.Widget | None = None
+
+        # Our popup window sizes itself by measuring these strings on
+        # the logic thread. Get those measures warmed in the background
+        # now so that any lazy OS font loads they incur (foreign
+        # scripts, emoji, etc.) are hopefully done by the time someone
+        # opens us, instead of hitching the popup's appearance.
+        if len(self._choices_display) == len(self._choices):
+            for choice_display in self._choices_display:
+                bui.warm_up_string_measure(choice_display.evaluate())
+        else:
+            for choice in self._choices:
+                bui.warm_up_string_measure(choice)
 
         # Complain if we outlive our button.
         bui.app.ui_v1.add_ui_cleanup_check(self, self._button)
@@ -424,7 +533,7 @@ class PopupMenu:
     def set_choice(self, choice: str) -> None:
         """Set the selected choice."""
         self._current_choice = choice
-        displayname: str | bui.Lstr
+        displayname: str | bui.Lstr | bui.LangStr
         if len(self._choices_display) == len(self._choices):
             displayname = self._choices_display[self._choices.index(choice)]
         else:

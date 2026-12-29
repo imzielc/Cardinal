@@ -2,8 +2,6 @@
 #
 """Utility functionality related to the overall operation of the app."""
 
-from __future__ import annotations
-
 import gc
 import os
 import time
@@ -19,8 +17,7 @@ from babase._appsubsystem import AppSubsystem
 from babase._logging import gc_log
 
 if TYPE_CHECKING:
-    import datetime
-    from typing import Any, TextIO, Callable
+    from typing import Any
 
     import babase
 
@@ -69,6 +66,31 @@ class GarbageCollectionSubsystem(AppSubsystem):
     seems like an exercise in futility. We mostly just aim to keep
     things under our warning thresholds so runaway memory usage never
     becomes a problem.
+
+    Rules
+    =====
+
+    - Never call :func:`gc.collect` from app code, and never enable
+      automatic collection or touch the collector's debug flags. To
+      request a pass, call :meth:`collect` on this subsystem, and only
+      from a spot where a hitch can't be seen (a screen fade or similar
+      transition). That method honors the current :attr:`mode` and its
+      own pacing, and it knows how to examine and then *actually* free
+      what it collected: :attr:`~Mode.STANDARD` mode runs with
+      :obj:`gc.DEBUG_SAVEALL` set, so a raw :func:`gc.collect` merely
+      parks unreachable objects in :data:`gc.garbage` (and clears their
+      weak references, which can make them look freed when they aren't).
+    - The pacing, including the occasional randomly skipped pass, is
+      deliberate: it lets object-cleanup checks (windows outliving their
+      widgets, activities outliving their sessions, etc.) catch
+      reference cycles rather than having a conveniently timed pass hide
+      them. When such a check fires, fix the cycle; don't add a
+      collection to make the warning go away.
+    - Diagnostics may *inspect* the collector freely
+      (:func:`gc.get_referrers`, :func:`gc.get_objects` and friends are
+      read-only); they just must not collect. The collecting helpers in
+      :mod:`efro.debug` are for interactive debugging sessions, not for
+      app code.
 
     Usage
     =====
@@ -180,6 +202,31 @@ class GarbageCollectionSubsystem(AppSubsystem):
         self._last_collection_time: float | None = None
         self._showed_standard_mode_warning = False
         self._mode: GarbageCollectionSubsystem.Mode | None = None
+
+        # Optional override for the warning-threshold object count;
+        # default is 50. Useful when iterating on cycle hunts (lower
+        # the bar to surface smaller leaks, or raise it to silence
+        # known library-internal cycles temporarily).
+        #
+        # Companion env vars handled in ``_summarize_garbage`` below:
+        # - ``BA_GC_DEBUG_TYPES`` (comma-separated type names) —
+        #   override the cloud-supplied ``gc_debug_types`` list. Each
+        #   listed type produces ref-dump details when collected,
+        #   useful for tracking down what's holding a cycle alive
+        #   without needing to push a cloud config change.
+        # - ``BA_GC_DEBUG_TYPE_LIMIT`` (integer) — max number of
+        #   instances per debug-type to dump. Override of cloud
+        #   value.
+        self._warning_threshold = 50
+        envval = os.environ.get('BA_GC_WARNING_THRESHOLD')
+        if envval:
+            try:
+                self._warning_threshold = int(envval)
+            except ValueError:
+                gc_log.warning(
+                    'Invalid BA_GC_WARNING_THRESHOLD %r; expected integer.',
+                    envval,
+                )
 
     @override
     def on_app_running(self) -> None:
@@ -323,20 +370,44 @@ class GarbageCollectionSubsystem(AppSubsystem):
 
     def _collect_standard(self, now: float) -> None:
 
-        assert gc.get_debug() == gc.DEBUG_SAVEALL
+        # ``DEBUG_SAVEALL`` is required (the cycle-inspection logic
+        # below relies on freshly-collected objects landing in
+        # ``gc.garbage``), but additional debug flags such as
+        # ``DEBUG_STATS`` are allowed — used by
+        # ``_pre_interpreter_shutdown`` to trace which generation
+        # of the final collect is hanging.
+        assert gc.get_debug() & gc.DEBUG_SAVEALL
 
         # Make more noise (warning instead of info) if there's a
         # substantial number of collections in a single cycle.
-        gc_threshold = 50
-
         starttime = now
         num_affected_objs = gc.collect()
         now2 = self.last_actual_collect_time = time.monotonic()
         duration = now2 - starttime
         self._total_num_gc_objects += num_affected_objs
 
+        # Leave out leftovers of classes their own module replaced (see
+        # _import_residue()); they are a one-time cost of importing
+        # certain stdlib modules, not cycles anything could fix. That
+        # scan costs ~0.6us per collected object, so only do it when
+        # its answer matters: when it could turn the one-time warning
+        # into info, or when our info-level line is being shown.
+        num_residue = 0
+        if num_affected_objs and (
+            (
+                num_affected_objs >= self._warning_threshold
+                and not self._showed_standard_mode_warning
+            )
+            or gc_log.isEnabledFor(logging.INFO)
+        ):
+            try:
+                num_residue = len(_import_residue())
+            except Exception:
+                gc_log.exception('Error finding gc import residue.')
+        num_counted = num_affected_objs - num_residue
+
         if (
-            num_affected_objs >= gc_threshold
+            num_counted >= self._warning_threshold
             and not self._showed_standard_mode_warning
         ):
             loglevel: int = logging.WARNING
@@ -397,10 +468,16 @@ class GarbageCollectionSubsystem(AppSubsystem):
             if self._last_collection_time is None
             else f' from last {now - self._last_collection_time:.1f}s'
         )
+        residue_desc = (
+            f' ({num_residue} of them import residue, not counted)'
+            if num_residue
+            else ''
+        )
         gc_log.log(
             loglevel,
-            'Explicit gc pass handled %d objects%s in %.3fs (total: %d).%s',
+            'Explicit gc pass handled %d objects%s%s in %.3fs (total: %d).%s',
             num_affected_objs,
+            residue_desc,
             from_last,
             duration,
             self._total_num_gc_objects,
@@ -477,80 +554,169 @@ def _inline_extra(tpname: str, type_paths: list[str]) -> str:
     return ''
 
 
+def _import_residue() -> set[int]:
+    """Ids of collected objects that are just class-definition leftovers.
+
+    Some modules build a class and then immediately replace it with
+    another of the same name; the stdlib's ``@enum._simple_enum`` does
+    this for ``uuid.SafeUUID``, ``re.RegexFlag``,
+    ``_ast_unparse._Precedence`` and others. The discarded original is
+    a reference cycle (a class always refers to itself through its
+    ``__dict__`` and ``__mro__``), so it waits for a gc pass, along
+    with everything only it refers to (e.g. ``enum.auto`` objects).
+    That happens once per module, whenever the module first gets
+    imported, which can be any pass. Nothing can fix it, so it doesn't
+    count toward the warning threshold.
+
+    We recognize a discarded class as a collected class whose module
+    now binds its name to a different class of that name.
+    """
+    import sys
+
+    garbage_ids = {id(obj) for obj in gc.garbage}
+    residue: set[int] = set()
+    for obj in gc.garbage:
+        if not isinstance(obj, type) or id(obj) in residue:
+            continue
+        module = sys.modules.get(obj.__module__)
+        name = obj.__qualname__
+        if module is None or '.' in name:
+            continue
+        live = getattr(module, name, None)
+        if (
+            live is None
+            or live is obj
+            or not isinstance(live, type)
+            or live.__name__ != obj.__name__
+        ):
+            continue
+        # Claim the class and the collected objects it reaches without
+        # passing through another class (its dict, mro tuple,
+        # descriptors, member values).
+        # (Any: these are arbitrary collected objects of any type, as
+        # gc.garbage and gc.get_referents() themselves are typed.)
+        pending: list[Any] = [obj]
+        while pending:
+            item = pending.pop()
+            if id(item) in residue:
+                continue
+            residue.add(id(item))
+            for ref in gc.get_referents(item):
+                if (
+                    id(ref) in garbage_ids
+                    and id(ref) not in residue
+                    and not isinstance(ref, type)
+                ):
+                    pending.append(ref)
+    return residue
+
+
+def _summarize_garbage_transports() -> str:
+    """Say where any collected asyncio transports were connected.
+
+    A transport only reaches the cyclic gc if it was never closed (a
+    close drops the self-referencing read callback that otherwise
+    holds it), so each one is a socket some code path abandoned. The
+    peer address and protocol chain identify which path.
+    """
+    import asyncio
+
+    counts: dict[str, int] = {}
+    for obj in gc.garbage:
+        if not isinstance(obj, asyncio.BaseTransport):
+            continue
+        try:
+            # Plain reads of the transport's stored extras; nothing
+            # here touches the (possibly half-dead) socket.
+            peer = obj.get_extra_info('peername')
+            protos: list[str] = []
+            proto: asyncio.BaseProtocol | None = obj.get_protocol()
+            # Follow an SSL protocol to the app protocol behind it.
+            while proto is not None and len(protos) < 3:
+                protos.append(type(proto).__qualname__)
+                proto = getattr(proto, '_app_protocol', None)
+            protostr = '>'.join(protos) or None
+            desc = (
+                f'{type(obj).__qualname__} peer={peer}'
+                f' protocol={protostr} closing={obj.is_closing()}'
+            )
+        except Exception as exc:
+            desc = f'{type(obj).__qualname__} (unreadable: {exc!r})'
+        counts[desc] = counts.get(desc, 0) + 1
+    if not counts:
+        return ''
+    return '\nCollected transports:' + ''.join(
+        f'\n  {count}x {desc}'
+        for desc, count in sorted(counts.items(), key=lambda i: (-i[1], i[0]))
+    )
+
+
 def _summarize_garbage(loglevel: int) -> str:
     """Print stuff about gc.garbage to aid in breaking ref cycles."""
-    import io
-    import traceback
-    from efro.debug import printrefs
+    from efro.debug import summarize_garbage
 
-    debug_types: set[str]
-    debug_type_limit: int
     plus = _babase.app.plus
     if plus is None:
-        debug_types = set()
+        debug_types: list[str] = []
         debug_type_limit = 1
     else:
-        debug_types = set(plus.cloud.vals.gc_debug_types)
-        debug_type_limit = plus.cloud.vals.gc_debug_type_limit
+        debug_types = list(plus.cloud.vals_persistent.gc_debug_types)
+        debug_type_limit = plus.cloud.vals_persistent.gc_debug_type_limit
 
-    debug_objs: dict[str, list[Any]] = {}
+    # Optional env-var overrides for local debugging. Fully override
+    # the cloud values when set, so a developer can investigate a
+    # specific type without needing cloud-side config changes. Pair
+    # with ``BA_GC_WARNING_THRESHOLD`` (handled in the subsystem
+    # ``__init__``) when iterating on cycle hunts.
+    types_env = os.environ.get('BA_GC_DEBUG_TYPES')
+    if types_env is not None:
+        debug_types = [
+            entry.strip() for entry in types_env.split(',') if entry.strip()
+        ]
+    limit_env = os.environ.get('BA_GC_DEBUG_TYPE_LIMIT')
+    if limit_env:
+        try:
+            debug_type_limit = int(limit_env)
+        except ValueError:
+            gc_log.warning(
+                'Invalid BA_GC_DEBUG_TYPE_LIMIT %r; expected integer.',
+                limit_env,
+            )
 
-    type_paths: list[str] = []
-    objtypecounts: dict[str, int] = {}
-
-    for obj in gc.garbage:
-        cls = type(obj)
-        if cls.__module__ == 'builtins':
-            tpname = cls.__qualname__
-        else:
-            tpname = f'{cls.__module__}.{cls.__qualname__}'
-        objtypecounts[tpname] = objtypecounts.get(tpname, 0) + 1
-
-        # Store specific objs for anything we're supposed to
-        # be debugging.
-        if tpname in debug_types and bool(True):
-            objs = debug_objs.setdefault(tpname, [])
-            if len(objs) < debug_type_limit:
-                objs.append(obj)
-            del objs
-
-        # Store type-names for types to show inline.
-        if tpname == 'type':
-            type_paths.append(f'{obj.__module__}.{obj.__qualname__}')
+    summary = summarize_garbage(
+        debug_types=debug_types,
+        debug_type_limit=debug_type_limit,
+    )
 
     obj_summary = '\nObjects by type:' + ''.join(
-        f'\n  {tpname}:' f' {tpcount}{_inline_extra(tpname, type_paths)}'
+        f'\n  {tpname}:'
+        f' {tpcount}{_inline_extra(tpname, summary.type_paths)}'
         for tpname, tpcount in sorted(
-            objtypecounts.items(),
+            summary.histogram.items(),
             key=lambda i: (-i[1], i[0]),
         )
     )
 
-    for debug_obj_type, objs in sorted(debug_objs.items()):
-        for i, obj in enumerate(objs):
-            buffer = io.StringIO()
-            printrefs(obj, file=buffer)
-            buffer_indented = '\n'.join(
-                f'  {line}' for line in buffer.getvalue().splitlines()
+    obj_summary += _summarize_garbage_transports()
+
+    for debug_obj_type, dumps in sorted(summary.ref_dumps.items()):
+        for i, dump in enumerate(dumps):
+            refs_indented = '\n'.join(
+                f'  {line}' for line in dump.refs.splitlines()
             )
             obj_summary += (
                 f'\n'
-                f'Refs for {debug_obj_type} {i+1} of {len(objs)}:\n'
-                f'{buffer_indented}'
+                f'Refs for {debug_obj_type} {i+1} of {len(dumps)}:\n'
+                f'{refs_indented}'
             )
-            if isinstance(obj, BaseException):
-                trace_str = ''.join(
-                    traceback.format_exception(
-                        type(obj), obj, obj.__traceback__
-                    )
-                )
-                trace_str = '\n'.join(
-                    f'  {line}' for line in trace_str.splitlines()
+            if dump.exception_trace is not None:
+                trace_indented = '\n'.join(
+                    f'  {line}' for line in dump.exception_trace.splitlines()
                 )
                 obj_summary += (
                     f'\n'
-                    f'Stack for {debug_obj_type} {i+1} of {len(objs)}:\n'
-                    f'{trace_str}'
+                    f'Stack for {debug_obj_type} {i+1} of {len(dumps)}:\n'
+                    f'{trace_indented}'
                 )
 
     # Include overview if this a warning message.

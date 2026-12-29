@@ -2,8 +2,7 @@
 #
 """Provides plus app subsystem."""
 
-from __future__ import annotations
-
+import sys
 from typing import TYPE_CHECKING, override
 
 from babase import AppSubsystem
@@ -44,6 +43,30 @@ class PlusAppSubsystem(AppSubsystem):
         """:meta private:"""
         _baplus.on_app_loading()
         self.accounts.on_app_loading()
+
+    @override
+    def on_app_mode_activated(self) -> None:
+        """:meta private:"""
+        # A console session may be holding a permission question that
+        # no earlier app-mode was able to ask; this mode might be. The
+        # module loads only when a session starts, so if it isn't
+        # loaded nothing can be waiting (and importing it just to find
+        # that out costs tens of ms at launch on a phone).
+        if 'baplus._consolesession' not in sys.modules:
+            return
+        from baplus._consolesession import console_session_manager
+
+        console_session_manager.notify_app_mode_activated()
+
+    @staticmethod
+    def set_v1_account_client_active(active: bool) -> None:
+        """Switch the legacy v1 account client on or off.
+
+        It only runs while the classic app-mode is active.
+
+        :meta private:
+        """
+        _baplus.set_v1_account_client_active(active)
 
     @staticmethod
     def add_v1_account_transaction(
@@ -86,8 +109,10 @@ class PlusAppSubsystem(AppSubsystem):
         return _baplus.get_bootstrap_server_addresses()
 
     @staticmethod
-    def get_bootstrap_server_address() -> str:
-        """Return address we can use to establish regional connection.
+    def get_bootstrap_server_address() -> str | None:
+        """Return the most recent successful bootstrap server address.
+
+        Returns ``None`` if none has been set yet.
 
         :meta private:
         """
@@ -169,9 +194,24 @@ class PlusAppSubsystem(AppSubsystem):
         return _baplus.is_blessed()
 
     @staticmethod
-    def mark_config_dirty() -> None:
-        """:meta private:"""
-        return _baplus.mark_config_dirty()
+    def blessed_state() -> bool | None:
+        """Tri-state build-blessing integrity.
+
+        True means this is a non-debug build with an embedded blessing
+        hash whose computed script hash checks out; False means no or
+        failed blessing (debug builds included); None means the
+        background hash computation hasn't finished yet so we can't
+        say. Pure build integrity - user-side taint is
+        ``_babase.is_user_modified()``'s department.
+
+        :meta private:
+        """
+        state = _baplus.get_blessing_state()
+        if state == 'blessed':
+            return True
+        if state == 'pending':
+            return None
+        return False
 
     @staticmethod
     def power_ranking_query(callback: Callable, season: Any = None) -> None:

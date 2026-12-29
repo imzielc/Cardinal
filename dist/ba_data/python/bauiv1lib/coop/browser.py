@@ -5,23 +5,38 @@
 # FIXME: Break this up.
 # pylint: disable=too-many-lines
 
-from __future__ import annotations
-
 import logging
 from typing import TYPE_CHECKING, override
 
 from bacommon.analytics import ClassicAnalyticsEvent
 import bauiv1 as bui
+from bauiv1 import _builtinassets
+from bauiv1 import _commonassets, _classicassets, _classiccatalogassets
+from bauiv1 import _uiv1assets
 
-from bauiv1lib.utils import scroll_fade_top, scroll_fade_bottom
+from bauiv1lib.utils import TOOLBAR_SCROLL_FADE, get_screen_margins
+from bauiv1lib.league import league_display_name
 from bauiv1lib.connectivity import wait_for_connectivity
 
 if TYPE_CHECKING:
-    from typing import Any
+    from typing import Any, Callable
 
     from bauiv1lib.coop.tournamentbutton import TournamentButton
 
 HARD_REQUIRES_PRO = False
+
+# Our scrolling content's vertical layout. Each section (campaign,
+# tournaments, practice) is a heading band with its heading centered in
+# it, then its rows. Rows are taller than their pitch by a bit of
+# headroom at their tops, so successive ones overlap there.
+_HEADING_HEIGHT = 46.0
+_ROW_HEIGHT = 205.0
+_ROW_PITCH = 200.0
+# How far up from the bottom of each row its buttons sit.
+_ROW_CONTENT_Y = 4.0
+# What the tournaments section holds in place of rows when there are no
+# tournaments (an 'unavailable' note).
+_NO_TOURNAMENTS_HEIGHT = 44.0
 
 
 class CoopBrowserWindow(bui.MainWindow):
@@ -56,7 +71,7 @@ class CoopBrowserWindow(bui.MainWindow):
             bui.apptimer(
                 1.0,
                 lambda: bui.screenmessage(
-                    bui.Lstr(resource='noTournamentsInTestBuildText'),
+                    _classicassets.strings.coop.no_tournaments_in_test_build,
                     color=(1, 1, 0),
                 ),
             )
@@ -66,11 +81,15 @@ class CoopBrowserWindow(bui.MainWindow):
         self._tournament_button_count = app.config.get('Tournament Rows', 0)
         assert isinstance(self._tournament_button_count, int)
 
-        self.star_tex = bui.gettexture('star')
-        self.lsbt = bui.getmesh('level_select_button_transparent')
-        self.lsbo = bui.getmesh('level_select_button_opaque')
-        self.a_outline_tex = bui.gettexture('achievementOutline')
-        self.a_outline_mesh = bui.getmesh('achievementOutline')
+        self.star_tex = _classicassets.textures.star.get()
+        self.lsbt = (
+            _classiccatalogassets.meshes.level_select_button_transparent.get()
+        )
+        self.lsbo = (
+            _classiccatalogassets.meshes.level_select_button_opaque.get()
+        )
+        self.a_outline_tex = _classicassets.textures.achievement_outline.get()
+        self.a_outline_mesh = _classicassets.meshes.achievement_outline.get()
         self._campaign_sub_container: bui.Widget | None = None
         self._tournament_info_button: bui.Widget | None = None
         self._easy_button: bui.Widget | None = None
@@ -83,7 +102,7 @@ class CoopBrowserWindow(bui.MainWindow):
         self._height = (
             1200
             if uiscale is bui.UIScale.SMALL
-            else 730 if uiscale is bui.UIScale.MEDIUM else 800
+            else 847 if uiscale is bui.UIScale.MEDIUM else 928
         )
         self._r = 'coopSelectWindow'
         top_extra = 0 if uiscale is bui.UIScale.SMALL else 0
@@ -133,15 +152,43 @@ class CoopBrowserWindow(bui.MainWindow):
         # offset by half the width/height of our target area.
         yoffs = 0.5 * self._height + 0.5 * target_height + 30.0
 
+        # (At medium/large the scroll area's top sits a bit below the
+        # back button and title; its bottom stays where the target
+        # area's would put it.)
+        scroll_top_gap = 27 if uiscale is bui.UIScale.SMALL else 55
         self._scroll_width = target_width
         self._scroll_height = target_height - (
-            -5 if uiscale is bui.UIScale.SMALL else 40
+            -5 if uiscale is bui.UIScale.SMALL else scroll_top_gap - 30
         )
-        self._scroll_bottom = (
-            yoffs
-            - (27 if uiscale is bui.UIScale.SMALL else 70)
-            - self._scroll_height
+        self._scroll_bottom = yoffs - scroll_top_gap - self._scroll_height
+
+        # At medium/large, extend our scroll area's top up behind our
+        # title (a milder version of what small scale does), with a
+        # longer top fade keeping the title legible over content
+        # scrolled up there; our content gets padded by the same amount
+        # so it stays put.
+        self._scroll_top_extend = 0.0 if uiscale is bui.UIScale.SMALL else 40.0
+        self._scroll_height += self._scroll_top_extend
+
+        # In small ui (where we cover the screen), extend our scroll
+        # area (and the horizontal rows within it) out to cover any
+        # side margins between the virtual rect and the visible screen
+        # edges, insetting content by those same amounts so it stays
+        # put and only the scroll surfaces reach further out. Our top
+        # and bottom stay at the virtual rect's, where our fades are
+        # calibrated against the titles and toolbars there.
+        self._margin_left, self._margin_right, _, _ = (
+            get_screen_margins(scale)
+            if uiscale is bui.UIScale.SMALL
+            else (0.0, 0.0, 0.0, 0.0)
         )
+
+        # Where our rows' page-left/right buttons sit in from their
+        # ends: past any screen margins, and at medium/large clear of
+        # our scroll area's side fades.
+        page_button_inset = 0.0 if uiscale is bui.UIScale.SMALL else 30.0
+        self._row_button_inset_left = self._margin_left + page_button_inset
+        self._row_button_inset_right = self._margin_right + page_button_inset
 
         super().__init__(
             root_widget=bui.containerwidget(
@@ -154,27 +201,6 @@ class CoopBrowserWindow(bui.MainWindow):
             # We're affected by screen size only at small ui-scale.
             refresh_on_screen_size_changes=uiscale is bui.UIScale.SMALL,
         )
-
-        if uiscale is bui.UIScale.SMALL:
-            self._back_button = bui.get_special_widget('back_button')
-            bui.containerwidget(
-                edit=self._root_widget, on_cancel_call=self.main_window_back
-            )
-        else:
-            self._back_button = bui.buttonwidget(
-                parent=self._root_widget,
-                id=f'{self.main_window_id_prefix}|back',
-                position=(75, yoffs - 48.0),
-                size=(60, 50),
-                scale=1.2,
-                autoselect=True,
-                label=bui.charstr(bui.SpecialChar.BACK),
-                button_type='backSmall',
-                on_activate_call=self.main_window_back,
-            )
-            bui.containerwidget(
-                edit=self._root_widget, cancel_button=self._back_button
-            )
 
         self._last_tournament_query_time: float | None = None
         self._last_tournament_query_response_time: float | None = None
@@ -197,43 +223,83 @@ class CoopBrowserWindow(bui.MainWindow):
 
         self._selected_row = cfg.get('Selected Coop Row', None)
 
-        self._subcontainerwidth = 800.0
-        self._subcontainerheight = 1400.0
+        self._subcontainerwidth = (
+            self._scroll_width + self._margin_left + self._margin_right
+        )
+        self._subcontainerheight = 0.0  # (Set in _refresh().)
 
-        # Allow empty space at top when our toolbar overlaps scroll area.
-        if uiscale is bui.UIScale.SMALL:
-            self._subcontainerheight += 40
+        # At small scale we sit under the toolbars, so our top and
+        # bottom fade over a longer stretch to clear them. (An inset
+        # would keep content fully hidden for a bit before fading in.)
+        vfade_inset = 0.0
+        vfade = TOOLBAR_SCROLL_FADE if uiscale is bui.UIScale.SMALL else 40.0
 
         self._scrollwidget = bui.scrollwidget(
             parent=self._root_widget,
             highlight=False,
-            size=(self._scroll_width, self._scroll_height),
+            size=(
+                self._scroll_width + self._margin_left + self._margin_right,
+                self._scroll_height,
+            ),
             position=(
-                self._width * 0.5 - self._scroll_width * 0.5,
+                self._width * 0.5
+                - self._scroll_width * 0.5
+                - self._margin_left,
                 self._scroll_bottom,
             ),
             simple_culling_v=10.0,
             claims_left_right=True,
             selection_loops_to_parent=True,
             border_opacity=0.4,
+            # Fade content into our backing as it nears the edges
+            # (clean layout and a fading bar let content run right out
+            # to them).
+            clean_layout=True,
+            fading_scrollbar=True,
+            edge_style='fade',
+            # (No side fades at small scale, where rows just scroll off
+            # the screen.)
+            edge_fade=(
+                0.0 if uiscale is bui.UIScale.SMALL else 40.0,
+                vfade,
+                0.0 if uiscale is bui.UIScale.SMALL else 40.0,
+                vfade + self._scroll_top_extend,
+            ),
+            edge_fade_inset=(0.0, vfade_inset, 0.0, vfade_inset),
         )
 
-        # Splotches at the top to fade scrollable content as it hits
-        # toolbars.
-        if uiscale is bui.UIScale.SMALL and bool(True):
-            scroll_fade_top(
-                self._root_widget,
-                self._width * 0.5 - self._scroll_width * 0.5,
-                self._scroll_bottom,
-                self._scroll_width,
-                self._scroll_height,
+        # (Made after our scroll area, which can reach up behind it:
+        # presses go to the last-made widget wanting them.)
+        if uiscale is bui.UIScale.SMALL:
+            self._back_button = bui.get_special_widget('back_button')
+            bui.containerwidget(
+                edit=self._root_widget, on_cancel_call=self.main_window_back
             )
-            scroll_fade_bottom(
-                self._root_widget,
-                self._width * 0.5 - self._scroll_width * 0.5,
-                self._scroll_bottom,
-                self._scroll_width,
-                self._scroll_height,
+        else:
+            # Sized to match doc-ui windows' back buttons on screen
+            # (as of 2026-09-30), centered where the old 60x50-at-1.2
+            # sat.
+            back_size = (60.0, 55.0)
+            back_scale = 0.99 if uiscale is bui.UIScale.MEDIUM else 0.76
+            back_center = (111.0, yoffs - 18.0)
+            self._back_button = bui.buttonwidget(
+                parent=self._root_widget,
+                id=f'{self.main_window_id_prefix}|back',
+                position=(
+                    back_center[0] - 0.5 * back_size[0] * back_scale,
+                    back_center[1] - 0.5 * back_size[1] * back_scale,
+                ),
+                size=back_size,
+                scale=back_scale,
+                autoselect=True,
+                label=bui.SpecialChar.BACK.value,
+                button_type='backSmall',
+                on_activate_call=self.main_window_back,
+            )
+            # Draw in front of our scroll area's fade.
+            bui.widget(edit=self._back_button, depth_range=(0.9, 1.0))
+            bui.containerwidget(
+                edit=self._root_widget, cancel_button=self._back_button
             )
 
         # Title.
@@ -244,10 +310,7 @@ class CoopBrowserWindow(bui.MainWindow):
                 yoffs - (50 if uiscale is bui.UIScale.SMALL else 24),
             ),
             size=(0, 0),
-            text=bui.Lstr(
-                resource='playModes.singlePlayerCoopText',
-                fallback_resource='playModes.coopText',
-            ),
+            text=_classicassets.strings.play_modes.single_player_coop,
             h_align='center',
             color=app.ui_v1.title_color,
             scale=0.85 if uiscale is bui.UIScale.SMALL else 1.5,
@@ -325,7 +388,7 @@ class CoopBrowserWindow(bui.MainWindow):
         import bauiv1lib.account.viewer as _unused5
         import bauiv1lib.tournamentscores as _unused6
         import bauiv1lib.tournamententry as _unused7
-        import bauiv1lib.play as _unused8
+        import bauiv1lib.playdocui as _unused8
         import bauiv1lib.coop.tournamentbutton as _unused9
 
     def _update(self) -> None:
@@ -396,7 +459,9 @@ class CoopBrowserWindow(bui.MainWindow):
                 bui.textwidget(
                     edit=tbtn.time_remaining_value_text,
                     text=(
-                        bui.timestring(tbtn.time_remaining, centi=False)
+                        bui.timestring(
+                            tbtn.time_remaining, centi=False, langstr=True
+                        )
                         if (
                             tbtn.has_time_remaining
                             and self._tourney_data_up_to_date
@@ -487,7 +552,7 @@ class CoopBrowserWindow(bui.MainWindow):
 
         assert bui.app.classic is not None
         if difficulty != self._campaign_difficulty:
-            bui.getsound('gunCocking').play()
+            _commonassets.audio.gun_cocking.get().play()
             if difficulty not in ('easy', 'hard'):
                 print('ERROR: invalid campaign difficulty:', difficulty)
                 difficulty = 'easy'
@@ -501,7 +566,7 @@ class CoopBrowserWindow(bui.MainWindow):
             )
             self._refresh_campaign_row()
         else:
-            bui.getsound('click01').play()
+            _builtinassets.audio.click01.get().play()
 
     def _refresh_campaign_row(self) -> None:
         # pylint: disable=cyclic-import
@@ -516,8 +581,8 @@ class CoopBrowserWindow(bui.MainWindow):
 
         next_widget_down = self._tournament_info_button
 
-        h = 0
-        v2 = -2
+        h = self._margin_left
+        v2 = _ROW_CONTENT_Y
         sel_color = (0.75, 0.85, 0.5)
         sel_color_hard = (0.4, 0.7, 0.2)
         un_sel_color = (0.5, 0.5, 0.5)
@@ -528,7 +593,7 @@ class CoopBrowserWindow(bui.MainWindow):
             id=f'{self.main_window_id_prefix}|easy',
             position=(h + 30, v2 + 105),
             size=(120, 70),
-            label=bui.Lstr(resource='difficultyEasyText'),
+            label=_classicassets.strings.ui.easy,
             button_type='square',
             autoselect=True,
             enable_sound=False,
@@ -556,14 +621,14 @@ class CoopBrowserWindow(bui.MainWindow):
                 selected_child=self._easy_button,
                 visible_child=self._easy_button,
             )
-        lock_tex = bui.gettexture('lock')
+        lock_tex = _uiv1assets.textures.lock.get()
 
         self._hard_button = bui.buttonwidget(
             parent=parent_widget,
             id=f'{self.main_window_id_prefix}|hard',
             position=(h + 30, v2 + 32),
             size=(120, 70),
-            label=bui.Lstr(resource='difficultyHardText'),
+            label=_classicassets.strings.ui.hard,
             button_type='square',
             autoselect=True,
             enable_sound=False,
@@ -621,7 +686,7 @@ class CoopBrowserWindow(bui.MainWindow):
         items += [campaignname + ':The Last Stand']
         if self._selected_campaign_level is None:
             self._selected_campaign_level = items[0]
-        h = 150
+        h = 150 + self._margin_left
         for i in items:
             is_last_sel = i == self._selected_campaign_level
             campaign_buttons.append(
@@ -659,12 +724,8 @@ class CoopBrowserWindow(bui.MainWindow):
 
         self._campaign_percent_text = bui.textwidget(
             edit=self._campaign_percent_text,
-            text=bui.Lstr(
-                value='${C} (${P})',
-                subs=[
-                    ('${C}', bui.Lstr(resource=f'{self._r}.campaignText')),
-                    ('${P}', p_str),
-                ],
+            text=_commonassets.strings.compose.paren_suffix(
+                main=_classicassets.strings.coop.campaign, note=p_str
             ),
         )
 
@@ -672,7 +733,7 @@ class CoopBrowserWindow(bui.MainWindow):
         # pylint: disable=cyclic-import
         from bauiv1lib.confirm import ConfirmWindow
 
-        txt = bui.Lstr(resource=f'{self._r}.tournamentInfoText')
+        txt = _classicassets.strings.coop.tournament_info
         ConfirmWindow(
             txt,
             cancel_button=False,
@@ -683,7 +744,6 @@ class CoopBrowserWindow(bui.MainWindow):
 
     def _refresh(self) -> None:
         # pylint: disable=too-many-statements
-        # pylint: disable=too-many-branches
         # pylint: disable=too-many-locals
         # pylint: disable=cyclic-import
         from bauiv1lib.coop.gamebutton import GameButton
@@ -697,10 +757,44 @@ class CoopBrowserWindow(bui.MainWindow):
         if self._subcontainer is not None:
             self._subcontainer.delete()
 
-        tourney_row_height = 200
-        self._subcontainerheight = (
-            700 + self._tournament_button_count * tourney_row_height
+        small = bui.app.ui_v1.uiscale is bui.UIScale.SMALL
+        ntourneys = self._tournament_button_count
+
+        # Lay our sections out as depths down from our top (see
+        # _HEADING_HEIGHT and friends), then size ourself to fit them
+        # plus padding at the bottom: generous at small scale to clear
+        # the toolbars, just a little otherwise. (At the top we also
+        # leave room for the toolbar at small scale, or for wherever our
+        # scroll area reaches up behind our title otherwise.)
+        campaign_top = 37.0 + (40.0 if small else 0.0) + self._scroll_top_extend
+        tourneys_top = campaign_top + _HEADING_HEIGHT + _ROW_HEIGHT
+        practice_top = (
+            tourneys_top
+            + _HEADING_HEIGHT
+            + (
+                (ntourneys - 1) * _ROW_PITCH + _ROW_HEIGHT
+                if ntourneys > 0
+                else _NO_TOURNAMENTS_HEIGHT
+            )
         )
+        bottom_pad = 71.0 if small else 33.0
+        self._subcontainerheight = (
+            practice_top + _HEADING_HEIGHT + _ROW_HEIGHT + bottom_pad
+        )
+        height = self._subcontainerheight
+
+        def _heading_y(section_top: float) -> float:
+            return height - section_top - 0.5 * _HEADING_HEIGHT
+
+        def _row_y(section_top: float, index: int = 0) -> float:
+            # (Rows are positioned by their bottom edges.)
+            return (
+                height
+                - section_top
+                - _HEADING_HEIGHT
+                - index * _ROW_PITCH
+                - _ROW_HEIGHT
+            )
 
         self._subcontainer = bui.containerwidget(
             parent=self._scrollwidget,
@@ -715,18 +809,11 @@ class CoopBrowserWindow(bui.MainWindow):
         )
 
         w_parent = self._subcontainer
-        h_base = 6
-
-        v = self._subcontainerheight - 90
-
-        # Move down past toolbar when it overlaps us.
-        uiscale = bui.app.ui_v1.uiscale
-        if uiscale is bui.UIScale.SMALL:
-            v -= 40.0
+        heading_x = 33.0 + self._margin_left
 
         self._campaign_percent_text = bui.textwidget(
             parent=w_parent,
-            position=(h_base + 27, v + 30),
+            position=(heading_x, _heading_y(campaign_top)),
             size=(0, 0),
             text='',
             h_align='left',
@@ -739,17 +826,12 @@ class CoopBrowserWindow(bui.MainWindow):
         # non-selectable titles above our selectable button rows.
         row_v_show_buffer_top = 120
         row_v_show_buffer_bottom = 70
-        v -= 198
 
-        h_scroll = bui.hscrollwidget(
-            parent=w_parent,
-            size=(self._scroll_width, 205),
-            position=(-5, v),
-            simple_culling_h=70,
-            highlight=False,
-            border_opacity=0.0,
-            color=(0.45, 0.4, 0.5),
+        h_scroll = self._make_row_scroll(
+            w_parent,
+            _row_y(campaign_top),
             on_select_call=lambda: self._on_row_selected('campaign'),
+            simple_culling_h=70,
         )
         self._campaign_h_scroll = h_scroll
         bui.widget(
@@ -764,22 +846,29 @@ class CoopBrowserWindow(bui.MainWindow):
             )
         bui.containerwidget(edit=h_scroll, claims_left_right=True)
         self._campaign_sub_container = bui.containerwidget(
-            parent=h_scroll, size=(180 + 200 * 10, 200), background=False
+            parent=h_scroll,
+            size=(
+                180 + 200 * 10 + self._margin_left + self._margin_right,
+                200,
+            ),
+            background=False,
         )
 
         # Tournaments
 
         self._tournament_buttons: list[TournamentButton] = []
 
-        v -= 53
+        tourneys_heading_y = _heading_y(tourneys_top)
         # FIXME shouldn't use hard-coded strings here.
-        txt = bui.Lstr(
-            resource='tournamentsText', fallback_resource='tournamentText'
-        ).evaluate()
-        t_width = bui.get_string_width(txt, suppress_warning=True)
+        txt = _classicassets.strings.coop.tournaments
+        t_width = bui.get_string_width(
+            txt.evaluate(),
+            suppress_warning=True,
+            suppress_logic_thread_warning=True,
+        )
         bui.textwidget(
             parent=w_parent,
-            position=(h_base + 27, v + 30),
+            position=(heading_x, tourneys_heading_y),
             size=(0, 0),
             text=txt,
             h_align='left',
@@ -793,7 +882,10 @@ class CoopBrowserWindow(bui.MainWindow):
             label='?',
             size=(20, 20),
             text_scale=0.6,
-            position=(h_base + 27 + t_width * 1.1 + 15, v + 18),
+            position=(
+                heading_x + t_width * 1.1 + 15,
+                tourneys_heading_y - 12,
+            ),
             button_type='square',
             color=(0.6, 0.5, 0.65),
             textcolor=(0.7, 0.6, 0.75),
@@ -809,20 +901,18 @@ class CoopBrowserWindow(bui.MainWindow):
 
         # Say 'unavailable' if there are zero tournaments, and if we're
         # not signed in add that as well (that's probably why we see no
-        # tournaments).
+        # tournaments). (v1 sign-in state on purpose: tournaments come
+        # from the v1 master server.)
         if self._tournament_button_count == 0:
-            unavailable_text = bui.Lstr(resource='unavailableText')
+            unavailable_text = _commonassets.strings.status.unavailable_status
             if plus.get_v1_account_state() != 'signed_in':
-                unavailable_text = bui.Lstr(
-                    value='${A} (${B})',
-                    subs=[
-                        ('${A}', unavailable_text),
-                        ('${B}', bui.Lstr(resource='notSignedInText')),
-                    ],
+                unavailable_text = _commonassets.strings.compose.paren_suffix(
+                    main=unavailable_text,
+                    note=_classicassets.strings.ui.not_signed_in_status,
                 )
             bui.textwidget(
                 parent=w_parent,
-                position=(h_base + 47, v),
+                position=(heading_x + 20, tourneys_heading_y - 30),
                 size=(0, 0),
                 text=unavailable_text,
                 h_align='left',
@@ -830,19 +920,13 @@ class CoopBrowserWindow(bui.MainWindow):
                 color=bui.app.ui_v1.title_color,
                 scale=0.9,
             )
-            v -= 40
-        v -= 198
 
         tournament_h_scroll = None
-        if self._tournament_button_count > 0:
-            for i in range(self._tournament_button_count):
-                tournament_h_scroll = h_scroll = bui.hscrollwidget(
-                    parent=w_parent,
-                    size=(self._scroll_width, 205),
-                    position=(-5, v),
-                    highlight=False,
-                    border_opacity=0.0,
-                    color=(0.45, 0.4, 0.5),
+        if ntourneys > 0:
+            for i in range(ntourneys):
+                tournament_h_scroll = h_scroll = self._make_row_scroll(
+                    w_parent,
+                    _row_y(tourneys_top, i),
                     on_select_call=bui.CallStrict(
                         self._on_row_selected, 'tournament' + str(i + 1)
                     ),
@@ -862,11 +946,18 @@ class CoopBrowserWindow(bui.MainWindow):
                 bui.containerwidget(edit=h_scroll, claims_left_right=True)
                 sc2 = bui.containerwidget(
                     parent=h_scroll,
-                    size=(self._scroll_width - 24, 200),
+                    size=(
+                        self._scroll_width
+                        + self._margin_left
+                        + self._margin_right,
+                        200,
+                    ),
                     background=False,
                 )
-                h = 0
-                v2 = -2
+                # (Tournament entries sit in a bit further than our
+                # other rows' buttons.)
+                h = self._margin_left + 12.0
+                v2 = _ROW_CONTENT_Y
                 is_last_sel = True
                 self._tournament_buttons.append(
                     TournamentButton(
@@ -877,18 +968,13 @@ class CoopBrowserWindow(bui.MainWindow):
                         on_pressed=bui.WeakCallPartial(self.run_tournament),
                     )
                 )
-                v -= 200
 
         # Custom Games. (called 'Practice' in UI these days).
-        v -= 50
         bui.textwidget(
             parent=w_parent,
-            position=(h_base + 27, v + 30 + 198),
+            position=(heading_x, _heading_y(practice_top)),
             size=(0, 0),
-            text=bui.Lstr(
-                resource='practiceText',
-                fallback_resource='coopSelectWindow.customText',
-            ),
+            text=_classicassets.strings.ui.practice,
             h_align='left',
             v_align='center',
             color=bui.app.ui_v1.title_color,
@@ -921,14 +1007,12 @@ class CoopBrowserWindow(bui.MainWindow):
         if bui.app.classic.custom_coop_practice_games:
             items = bui.app.classic.custom_coop_practice_games + items
 
-        self._custom_h_scroll = custom_h_scroll = h_scroll = bui.hscrollwidget(
-            parent=w_parent,
-            size=(self._scroll_width, 205),
-            position=(-5, v),
-            highlight=False,
-            border_opacity=0.0,
-            color=(0.45, 0.4, 0.5),
-            on_select_call=bui.CallStrict(self._on_row_selected, 'custom'),
+        self._custom_h_scroll = custom_h_scroll = h_scroll = (
+            self._make_row_scroll(
+                w_parent,
+                _row_y(practice_top),
+                on_select_call=bui.CallStrict(self._on_row_selected, 'custom'),
+            )
         )
         bui.widget(
             edit=h_scroll,
@@ -943,13 +1027,18 @@ class CoopBrowserWindow(bui.MainWindow):
         bui.containerwidget(edit=h_scroll, claims_left_right=True)
         sc2 = bui.containerwidget(
             parent=h_scroll,
-            size=(max(self._scroll_width - 24, 30 + 200 * len(items)), 200),
+            size=(
+                max(self._scroll_width, 30 + 200 * len(items))
+                + self._margin_left
+                + self._margin_right,
+                200,
+            ),
             background=False,
         )
         h_spacing = 200
         self._custom_buttons: list[GameButton] = []
-        h = 0
-        v2 = -2
+        h = self._margin_left
+        v2 = _ROW_CONTENT_Y
         for item in items:
             is_last_sel = item == self._selected_custom_level
             self._custom_buttons.append(
@@ -1015,6 +1104,38 @@ class CoopBrowserWindow(bui.MainWindow):
         # event queue.. we need to push ours too so we're enabled *after* them.
         bui.pushcall(self._enable_selectable_callback)
 
+    def _make_row_scroll(
+        self,
+        parent: bui.Widget,
+        v: float,
+        *,
+        on_select_call: Callable[[], None],
+        simple_culling_h: float | None = None,
+    ) -> bui.Widget:
+        """Make one of our horizontally-scrolling rows of buttons.
+
+        Rows span our scroll area's full width and clip exactly to it,
+        so their content runs out under its side fades. Content sits
+        right on the row's bottom edge (rows place their buttons
+        ``_ROW_CONTENT_Y`` up from it).
+        """
+        return bui.hscrollwidget(
+            parent=parent,
+            size=(
+                self._scroll_width + self._margin_left + self._margin_right,
+                _ROW_HEIGHT,
+            ),
+            position=(0, v),
+            simple_culling_h=simple_culling_h,
+            highlight=False,
+            border_opacity=0.0,
+            color=(0.45, 0.4, 0.5),
+            button_inset_left=self._row_button_inset_left,
+            button_inset_right=self._row_button_inset_right,
+            on_select_call=on_select_call,
+            clean_layout=True,
+        )
+
     def _on_row_selected(self, row: str) -> None:
         if self._do_selection_callbacks:
             if self._selected_row != row:
@@ -1045,10 +1166,10 @@ class CoopBrowserWindow(bui.MainWindow):
 
         if classic.chest_dock_full:
             ConfirmWindow(
-                bui.Lstr(resource='chests.slotsFullWarningText'),
+                _classicassets.strings.coop.chest_slots_full_warning,
                 width=550,
                 height=140,
-                ok_text=bui.Lstr(resource='continueText'),
+                ok_text=_commonassets.strings.actions.continue_,
                 origin_widget=origin_widget,
                 action=strict_partial(
                     self._run_game, game=game, origin_widget=origin_widget
@@ -1062,7 +1183,7 @@ class CoopBrowserWindow(bui.MainWindow):
     ) -> None:
         """Run the provided game."""
         # pylint: disable=cyclic-import
-        import bacommon.docui.v1 as dui1
+        import bacommon.docui.routes.classicstore as sroutes
 
         from bauiv1lib.confirm import ConfirmWindow
         from bauiv1lib.account.signin import show_sign_in_prompt
@@ -1077,10 +1198,7 @@ class CoopBrowserWindow(bui.MainWindow):
 
         if game == 'Easy:The Last Stand':
             ConfirmWindow(
-                bui.Lstr(
-                    resource='difficultyHardUnlockOnlyText',
-                    fallback_resource='difficultyHardOnlyText',
-                ),
+                _classicassets.strings.coop.difficulty_hard_unlock_only,
                 cancel_button=False,
                 width=460,
                 height=130,
@@ -1108,10 +1226,7 @@ class CoopBrowserWindow(bui.MainWindow):
                     on_connected=lambda: self.main_window_replace(
                         bui.CallStrict(
                             StoreUIController().create_window,
-                            dui1.Request(
-                                '/',
-                                args={'unlockreqs': required_purchases},
-                            ),
+                            sroutes.Root(unlockreqs=required_purchases),
                             origin_widget=origin_widget,
                             auxiliary_style=False,
                         ),
@@ -1132,7 +1247,7 @@ class CoopBrowserWindow(bui.MainWindow):
         """Run the provided tournament game."""
         # pylint: disable=too-many-return-statements
 
-        import bacommon.docui.v1 as dui1
+        import bacommon.docui.routes.classicstore as sroutes
 
         from bauiv1lib.account.signin import show_sign_in_prompt
         from bauiv1lib.tournamententry import TournamentEntryWindow
@@ -1144,53 +1259,44 @@ class CoopBrowserWindow(bui.MainWindow):
         classic = bui.app.classic
         assert classic is not None
 
+        # (v1 sign-in state on purpose: tournaments are entered through
+        # the v1 master server.)
         if plus.get_v1_account_state() != 'signed_in':
             show_sign_in_prompt()
             return
 
         if bui.workspaces_in_use():
             bui.screenmessage(
-                bui.Lstr(resource='tournamentsDisabledWorkspaceText'),
+                _classicassets.strings.coop.tournaments_disabled_workspace,
                 color=(1, 0, 0),
             )
-            bui.getsound('error').play()
+            _builtinassets.audio.error.get().play()
             return
 
         if not self._tourney_data_up_to_date:
             bui.screenmessage(
-                bui.Lstr(resource='tournamentCheckingStateText'),
+                _classicassets.strings.coop.tournament_checking_state,
                 color=(1, 1, 0),
             )
-            bui.getsound('error').play()
+            _builtinassets.audio.error.get().play()
             return
 
         if tournament_button.tournament_id is None:
             bui.screenmessage(
-                bui.Lstr(resource='internal.unavailableNoConnectionText'),
+                _commonassets.strings.status.unavailable_no_connection,
                 color=(1, 0, 0),
             )
-            bui.getsound('error').play()
+            _builtinassets.audio.error.get().play()
             return
 
         if tournament_button.required_league is not None:
             bui.screenmessage(
-                bui.Lstr(
-                    resource='league.tournamentLeagueText',
-                    subs=[
-                        (
-                            '${NAME}',
-                            bui.Lstr(
-                                translate=(
-                                    'leagueNames',
-                                    tournament_button.required_league,
-                                )
-                            ),
-                        )
-                    ],
+                _classicassets.strings.league.tournament_required(
+                    name=league_display_name(tournament_button.required_league)
                 ),
                 color=(1, 0, 0),
             )
-            bui.getsound('error').play()
+            _builtinassets.audio.error.get().play()
             return
 
         if tournament_button.game is not None and not classic.is_game_unlocked(
@@ -1220,10 +1326,7 @@ class CoopBrowserWindow(bui.MainWindow):
                         on_connected=lambda: self.main_window_replace(
                             bui.CallStrict(
                                 StoreUIController().create_window,
-                                dui1.Request(
-                                    '/',
-                                    args={'unlockreqs': required_purchases},
-                                ),
+                                sroutes.Root(unlockreqs=required_purchases),
                                 origin_widget=tournament_button.button,
                                 auxiliary_style=False,
                             ),
@@ -1241,9 +1344,9 @@ class CoopBrowserWindow(bui.MainWindow):
 
         if tournament_button.time_remaining <= 0:
             bui.screenmessage(
-                bui.Lstr(resource='tournamentEndedText'), color=(1, 0, 0)
+                _classicassets.strings.coop.tournament_ended, color=(1, 0, 0)
             )
-            bui.getsound('error').play()
+            _builtinassets.audio.error.get().play()
             return
 
         self._save_state()

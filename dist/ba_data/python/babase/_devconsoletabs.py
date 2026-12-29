@@ -2,8 +2,6 @@
 #
 """Predefined tabs for the dev console."""
 
-from __future__ import annotations
-
 import math
 import random
 import logging
@@ -52,6 +50,33 @@ class DevConsoleTabAppModes(DevConsoleTab):
     @override
     def refresh(self) -> None:
         from babase import AppMode
+        from babase._asset_packages import construct_assets_complete
+
+        # Refuse to do anything while the app is still in construct
+        # mode. Two reasons, and the first is why this guard sits here
+        # rather than on the switch buttons: the load below execs the
+        # modules that export app-modes -- wrapper modules among them --
+        # and those may name asset-packages construct-mode has not
+        # acquired yet. Switching into such a mode then lands us
+        # somewhere whose assets were never resolved, which is the exact
+        # situation construct mode exists to prevent.
+        if not construct_assets_complete():
+            self.text(
+                'Unavailable until asset acquisition completes.',
+                pos=(0, 42),
+                h_anchor='center',
+                h_align='center',
+                scale=0.8,
+            )
+            self.text(
+                '(the app is still in construct mode)',
+                pos=(0, 18),
+                h_anchor='center',
+                h_align='center',
+                scale=0.6,
+                style='faded',
+            )
+            return
 
         # Kick off a load if applicable.
         if self._app_modes is None and not self._app_modes_loading:
@@ -66,8 +91,15 @@ class DevConsoleTabAppModes(DevConsoleTab):
             )
             return
 
-        bwidth = 300
+        # Buttons are 300 wide while they all fit in the virtual safe
+        # area; past that they share its width evenly (labels shrink to
+        # fit on their own).
         bpadding = 5
+        usable_width = (
+            min(self.width, _babase.get_virtual_safe_area_size()[0])
+            - 2.0 * bpadding
+        )
+        bwidth = min(300.0, usable_width / max(1, len(self._app_modes)))
 
         xoffs = -0.5 * bwidth * len(self._app_modes)
 
@@ -111,96 +143,6 @@ class DevConsoleTabAppModes(DevConsoleTab):
         # pick up the newly current mode, as mode switches are
         # asynchronous.
         _babase.apptimer(0.1, self.request_refresh)
-
-
-class DevConsoleTabUI(DevConsoleTab):
-    """Tab to debug/test UI stuff."""
-
-    @override
-    def refresh(self) -> None:
-        from babase._mgen.enums import UIScale
-
-        xoffs = -305.0
-        yoffs = 10.0
-
-        custom_buttons = _babase.app.mode.get_dev_console_ui_tab_buttons()
-        cboffs = 50
-        cbwidth = 180
-        cbspacing = 10
-
-        if custom_buttons:
-            cbtotalwidth = (
-                len(custom_buttons) * cbwidth
-                + max(0, len(custom_buttons) - 1) * cbspacing
-                + cboffs
-            )
-        else:
-            cbtotalwidth = 0
-
-        xoffs -= cbtotalwidth * 0.5
-
-        self.text(
-            'A UI should either fit in the virtual safe area'
-            ' or dynamically respond to screen size changes.',
-            scale=0.6,
-            pos=(xoffs + 8, yoffs + 65),
-            h_align='left',
-            v_align='center',
-        )
-
-        ui_overlay = _babase.get_draw_virtual_safe_area_bounds()
-        self.button(
-            'Virtual Safe Area ON' if ui_overlay else 'Virtual Safe Area OFF',
-            pos=(xoffs + 10, yoffs + 10),
-            size=(200, 30),
-            label_scale=0.6,
-            call=self.toggle_ui_overlay,
-            style='bright' if ui_overlay else 'normal',
-        )
-        x = 300
-        self.text(
-            'UI-Scale',
-            pos=(xoffs + x - 5, yoffs + 15),
-            h_align='right',
-            v_align='none',
-            scale=0.6,
-        )
-
-        bwidth = 100
-        for scale in UIScale:
-            self.button(
-                scale.name.capitalize(),
-                pos=(xoffs + x, yoffs + 10),
-                size=(bwidth, 30),
-                label_scale=0.6,
-                call=partial(_babase.app.set_ui_scale, scale),
-                style=(
-                    'bright'
-                    if scale.name.lower() == _babase.get_ui_scale()
-                    else 'normal'
-                ),
-            )
-            x += bwidth + 2
-
-        if custom_buttons:
-            x += cboffs
-            for custom_button in custom_buttons:
-                self.button(
-                    custom_button.name,
-                    pos=(xoffs + x, yoffs + 15),
-                    size=(cbwidth, 40),
-                    label_scale=0.6,
-                    call=custom_button.call,
-                    corner_radius=10.0,
-                )
-                x += cbwidth + cbspacing
-
-    def toggle_ui_overlay(self) -> None:
-        """Toggle UI overlay drawing."""
-        _babase.set_draw_virtual_safe_area_bounds(
-            not _babase.get_draw_virtual_safe_area_bounds()
-        )
-        self.request_refresh()
 
 
 class Table[T]:
@@ -422,6 +364,102 @@ class Table[T]:
         tab.request_refresh()
 
 
+class DevConsoleTabGameplay(DevConsoleTab):
+    """Tab for debugging/testing gameplay stuff."""
+
+    @override
+    def refresh(self) -> None:
+        # Match the UI tab's button strip: one row of 40-high buttons
+        # centered horizontally.
+        bheight = 40.0
+        bwidth = 160.0
+        by = 15.0
+        xoffs = -bwidth * 0.5
+
+        debug_draw = _babase.get_debug_draw()
+        self.button(
+            'Debug Drawing ON' if debug_draw else 'Debug Drawing OFF',
+            pos=(xoffs, by),
+            size=(bwidth, bheight),
+            label_scale=0.5,
+            call=self.toggle_debug_draw,
+            style='bright' if debug_draw else 'normal',
+        )
+        self.text(
+            'Debug drawing shows rigid-body and joint guides in the scene'
+            ' (same as the F10 key).',
+            scale=0.6,
+            pos=(0, by + bheight + 20),
+            h_align='center',
+            v_align='center',
+        )
+
+    def toggle_debug_draw(self) -> None:
+        """Toggle engine debug drawing (same as the F10 key)."""
+        _babase.set_debug_draw(not _babase.get_debug_draw())
+        self.request_refresh()
+
+
+# __PUBSYNC_STRIP_BEGIN__
+class DevConsoleTabDevBuild(DevConsoleTab):
+    """Tab for developer-build-only tools.
+
+    Only present in automation-enabled (i.e. our own developer)
+    builds. Currently holds automation-device registration; a home
+    for other dev-only knobs as they come along.
+    """
+
+    @override
+    def refresh(self) -> None:
+        from babase import _automation
+
+        bheight = 40.0
+        bwidth = 200.0
+        by = 15.0
+
+        key = _automation.stored_device_key()
+        if key is None:
+            status = 'Not a registered automation device.'
+        else:
+            device_id = _automation.automation_device_id_for_key(key)
+            status = f'Registered automation device: {device_id}'
+        self.text(
+            status,
+            scale=0.6,
+            pos=(0, by + bheight + 20),
+            h_align='center',
+            v_align='center',
+        )
+        self.button(
+            'Register (new key)' if key is None else 'Re-register (new key)',
+            pos=(-bwidth - 5.0, by),
+            size=(bwidth, bheight),
+            label_scale=0.5,
+            call=self._register,
+            style='bright',
+        )
+        self.button(
+            'Unregister',
+            pos=(5.0, by),
+            size=(bwidth, bheight),
+            label_scale=0.5,
+            call=self._unregister,
+        )
+
+    def _register(self) -> None:
+        from babase import _automation
+
+        _automation.register_automation_device()
+        self.request_refresh()
+
+    def _unregister(self) -> None:
+        from babase import _automation
+
+        _automation.unregister_automation_device()
+        self.request_refresh()
+
+
+# __PUBSYNC_STRIP_END__
 class DevConsoleTabLogging(DevConsoleTab):
     """Tab to wrangle logging levels."""
 
@@ -440,8 +478,42 @@ class DevConsoleTabLogging(DevConsoleTab):
 
     @override
     def refresh(self) -> None:
+        from babase._cloudloggercontrol import cloud_logger_control_enabled
 
         assert self._table is not None
+
+        bwidth = 140.0
+        bheight = 30.0
+        bvpad = 10.0
+
+        cloudcontrol = cloud_logger_control_enabled()
+
+        if cloudcontrol:
+            # Cloud control on: no manual controls; just explain the
+            # situation and offer the way out. Anchor the toggle where
+            # it sits in the manual layout (the table's single 800-wide
+            # column lands at x ±460 regardless of tab width).
+            self.text(
+                'Log levels are currently set automatically by the'
+                ' developer to help fix bugs.',
+                pos=(0.0, self.height * 0.5 + 10.0),
+                scale=0.6,
+            )
+            self.text(
+                'Turn off Cloud Control to set them manually.',
+                pos=(0.0, self.height * 0.5 - 14.0),
+                scale=0.5,
+                style='faded',
+            )
+            self.button(
+                'Cloud Control ON',
+                pos=(460.0 - bwidth, self.height - bheight - bvpad),
+                size=(bwidth, bheight),
+                label_scale=0.6,
+                style='bright',
+                call=partial(self._set_cloud_control, False),
+            )
+            return
 
         # Update table entries with the latest set of loggers (this can
         # change over time). Sort with 'root' first, followed by all our
@@ -460,9 +532,6 @@ class DevConsoleTabLogging(DevConsoleTab):
         # Draw our control buttons in the corners.
         tl = self._table.top_left
         tr = self._table.top_right
-        bwidth = 140.0
-        bheight = 30.0
-        bvpad = 10.0
         self.button(
             'Reset',
             pos=(tl[0], tl[1] - bheight - bvpad),
@@ -478,8 +547,16 @@ class DevConsoleTabLogging(DevConsoleTab):
             pos=(tr[0] - bwidth, tl[1] - bheight - bvpad),
             size=(bwidth, bheight),
             label_scale=0.6,
-            disabled=True,
+            call=partial(self._set_cloud_control, True),
         )
+
+    def _set_cloud_control(self, enabled: bool) -> None:
+        from babase._cloudloggercontrol import (
+            set_cloud_logger_control_enabled,
+        )
+
+        set_cloud_logger_control_enabled(enabled)
+        self.request_refresh()
 
     def _get_reset_logger_control_config(self) -> LoggerControlConfig:
         from bacommon.logging import get_base_logger_control_config_client

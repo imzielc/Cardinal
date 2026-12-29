@@ -2,10 +2,10 @@
 #
 """User interface related functionality."""
 
-from __future__ import annotations
-
+import gc
 import os
 import time
+import types
 import logging
 import inspect
 import weakref
@@ -18,9 +18,12 @@ from efro.util import empty_weakref
 import babase
 
 import _bauiv1
+from bauiv1._viewer import ViewerRegistry
 
 if TYPE_CHECKING:
     from typing import Any, Callable
+
+    from bauiv1._viewer import Viewer
 
     from bauiv1._window import Window, MainWindow, MainWindowState
     import bauiv1
@@ -35,6 +38,8 @@ class UIV1AppSubsystem(babase.AppSubsystem):
 
     To use this class, access the single instance of it at 'ba.app.ui'.
     """
+
+    # pylint: disable=too-many-public-methods
 
     class RootUIElement(Enum):
         """Stuff provided by the root ui."""
@@ -80,16 +85,41 @@ class UIV1AppSubsystem(babase.AppSubsystem):
         self.heading_color = (0.72, 0.7, 0.75)
         self.infotextcolor = (0.7, 0.9, 0.7)
 
+        #: Live pictures (little game scenes and such) shown in viewer
+        #: widgets, kept by id so they outlast the widgets showing them.
+        #:
+        #: :meta private:
+        self.viewers = ViewerRegistry()
+
+        #: Makers of the live objects behind depiction kinds that need
+        #: one (a 3d character viewer's little scene, say), by the
+        #: kind's wire type id (bacommon.depiction.DepictionTypeID
+        #: values). Each is called with the host's key and the
+        #: depiction's json and returns the viewer to show (carrying on
+        #: with the one kept under that key, if there is one). App modes
+        #: register the kinds they provide.
+        #:
+        #: :meta private:
+        self.live_depictions: dict[str, Callable[[str, str], Viewer | None]] = (
+            {}
+        )
+
         self.window_auto_recreate_suppress_count = 0
+        self._recreate_suppressing_widgets: list[bauiv1.Widget] = []
+        self._main_window_recreate_in_progress = False
 
         self._uiscale: babase.UIScale
         self._update_ui_scale()
         self._upkeeptimer: babase.AppTimer | None = None
         self._cleanupchecks: list[_UICleanupCheck] = []
         self._last_win_recreate_screen_size: tuple[float, float] | None = None
+        self._last_win_recreate_outer_rect: (
+            tuple[float, float, float, float] | None
+        ) = None
         self._last_win_recreate_uiscale: bauiv1.UIScale | None = None
         self._last_win_recreate_time: float | None = None
         self._win_recreate_timer: babase.AppTimer | None = None
+        self._force_win_recreate = False
         self._base_ids: dict[str, int] = {}
 
         # Elements in our root UI will call anything here when
@@ -129,6 +159,57 @@ class UIV1AppSubsystem(babase.AppSubsystem):
         """
         return _bauiv1.is_available()
 
+    async def get_password(
+        self, *, description: str | babase.Lstr | babase.LangStr | None = None
+    ) -> str | None:
+        """Ask the user for a password.
+
+        Returns the entered password, or None if the user cancels or no
+        interactive UI is available (headless, etc.). Overridable
+        ('virtual') so alternate UI layers can substitute their own
+        prompt; this default implementation shows a small
+        :class:`~bauiv1lib.passwordprompt.PasswordPromptWindow`.
+
+        Must be awaited on the logic thread. If the awaiting task is
+        cancelled, the prompt window is dismissed.
+        """
+        assert babase.in_logic_thread()
+
+        # Our default prompt UI lives in bauiv1lib, which is a *higher*
+        # layer that may be absent in spinoffs including ui_v1 alone, so
+        # this whole branch goes away when ui_v1_lib is stripped (such
+        # spinoffs are expected to override this method if they want
+        # interactive prompts).
+        # __SPINOFF_REQUIRE_UI_V1_LIB_BEGIN__
+        if babase.app.env.gui and self.available:
+            import asyncio
+
+            # Deferred up-call into our window library; bauiv1lib is
+            # fully importable by the time an interactive UI can invoke
+            # this, so the cycle is structural only.
+            # pylint: disable-next=cyclic-import
+            from bauiv1lib.passwordprompt import PasswordPromptWindow
+
+            fut: asyncio.Future[str | None] = (
+                babase.app.asyncio_loop.create_future()
+            )
+
+            def _on_result(result: str | None) -> None:
+                if not fut.done():
+                    fut.set_result(result)
+
+            window = PasswordPromptWindow(
+                description=description, on_result=_on_result
+            )
+            try:
+                return await fut
+            except asyncio.CancelledError:
+                window.dismiss()
+                raise
+        # __SPINOFF_REQUIRE_UI_V1_LIB_END__
+
+        return None
+
     @override
     def reset(self) -> None:
         from bauiv1._window import MainWindow
@@ -136,6 +217,18 @@ class UIV1AppSubsystem(babase.AppSubsystem):
         self.root_ui_calls.clear()
         self._main_window = empty_weakref(MainWindow)
         self._main_window_widget = None
+
+        # Whatever viewers were showing belongs to the outgoing
+        # app-mode, as do the live depiction kinds it provided.
+        self.viewers.clear()
+        self.live_depictions.clear()
+
+        # Wipe any app-mode-supplied ui asset set (see
+        # bauiv1.set_ui_asset_set). We run at every app-mode switch, so
+        # this is what guarantees an incoming mode can never inherit
+        # the outgoing one's art; the incoming mode supplies its own as
+        # it activates or gets a disabled ui and a logged error.
+        _bauiv1.clear_ui_asset_set_native()
 
     @property
     def uiscale(self) -> babase.UIScale:
@@ -183,6 +276,8 @@ class UIV1AppSubsystem(babase.AppSubsystem):
             self._last_win_recreate_screen_size = (
                 babase.get_virtual_screen_size()
             )
+        if self._last_win_recreate_outer_rect is None:
+            self._last_win_recreate_outer_rect = babase.get_virtual_outer_rect()
         if self._last_win_recreate_uiscale is None:
             self._last_win_recreate_uiscale = babase.app.ui_v1.uiscale
 
@@ -331,6 +426,11 @@ class UIV1AppSubsystem(babase.AppSubsystem):
         main_window = self._main_window()
         if main_window:
             main_window.main_window_close(transition=transition)
+
+            # If nothing replaces it (as when navigating, which clears
+            # and then sets), the ui has been dismissed; tell the
+            # app-mode once that's settled.
+            babase.pushcall(babase.WeakCallStrict(self._check_dismissed))
         else:
             # Fallback; if we have a widget but no window, nuke the widget.
             if self._main_window_widget:
@@ -342,6 +442,11 @@ class UIV1AppSubsystem(babase.AppSubsystem):
 
         self._main_window = empty_weakref(MainWindow)
         self._main_window_widget = None
+
+    def _check_dismissed(self) -> None:
+        mode = babase.app.mode
+        if not self.has_main_window() and mode is not None:
+            mode.on_main_ui_dismissed()
 
     def save_main_window_state(self, window: MainWindow) -> MainWindowState:
         """Fully initialize a window-state from a window.
@@ -413,9 +518,44 @@ class UIV1AppSubsystem(babase.AppSubsystem):
         if babase.app.stringedit.active_adapter() is not None:
             return True
 
+        # Suppress while any widget registered via
+        # suppress_window_recreates_while_alive() still exists.
+        self._recreate_suppressing_widgets = [
+            w for w in self._recreate_suppressing_widgets if w
+        ]
+        if self._recreate_suppressing_widgets:
+            return True
+
         # Suppress if anything else is requesting suppression (such as
         # generic Windows that don't handle being recreated).
         return babase.app.ui_v1.window_auto_recreate_suppress_count > 0
+
+    @property
+    def main_window_recreate_in_progress(self) -> bool:
+        """Whether a main-window auto-recreate is saving/restoring now.
+
+        True while the auto-recreate mechanism (which rebuilds the main
+        window after a screen-size or ui-scale change) saves the old
+        window's state and creates its replacement. A window can check
+        this as it restores to tell a reflow of itself from
+        back-navigation: a reflow is the same ui laid out anew, so it
+        can hold things like scroll position even though its extents
+        changed.
+        """
+        return self._main_window_recreate_in_progress
+
+    def suppress_window_recreates_while_alive(
+        self, widget: bauiv1.Widget
+    ) -> None:
+        """Defer main-window auto-recreates for as long as a widget exists.
+
+        For ui living outside the main window but tied to it, such as a
+        popup menu opened from one of its buttons: a recreate replaces
+        the main window's widgets out from under it, leaving it wired to
+        dead ui. Deferred recreates run once the widget is gone,
+        including any out-transition.
+        """
+        self._recreate_suppressing_widgets.append(widget)
 
     @override
     def on_ui_scale_change(self) -> None:
@@ -432,12 +572,29 @@ class UIV1AppSubsystem(babase.AppSubsystem):
 
         self._schedule_main_win_recreate()
 
-    def add_ui_cleanup_check(self, obj: Any, widget: bauiv1.Widget) -> None:
+    def request_main_window_recreate(self) -> None:
+        """Rebuild the main window in place, whatever it is, soon.
+
+        The same rebuild a ui-scale or screen-size change triggers (its
+        state saved and restored, so a window lays itself out anew
+        without starting over), for when something else it is built
+        from has changed.
+        """
+        self._force_win_recreate = True
+        self._schedule_main_win_recreate()
+
+    def add_ui_cleanup_check(
+        self,
+        obj: Any,
+        widget: bauiv1.Widget,
+        *,
+        context: str | Callable[[Any], str] | None = None,
+    ) -> None:
         """Checks to ensure a widget-owning object gets cleaned up properly.
 
-        This adds a check which will print an error message if the provided
-        object still exists ~5 seconds after the provided bauiv1.Widget
-        dies.
+        This adds a check which will log a warning (on the ``ba.ui``
+        logger) if the provided object still exists ~5 seconds after
+        the provided bauiv1.Widget dies.
 
         This is a good sanity check for any sort of object that wraps or
         controls a bauiv1.Widget. For instance, a 'Window' class instance
@@ -446,6 +603,15 @@ class UIV1AppSubsystem(babase.AppSubsystem):
         or careless strong referencing can lead to such objects never
         getting destroyed, however, and this helps detect such cases to
         avoid memory leaks.
+
+        The warning names where the object lived so it can be tracked
+        down from a log alone. By default that is derived from the
+        widget now, while it is alive: its id and the window it is in.
+        Pass ``context`` to override: a string, or a function taking
+        the object and returning one, called at warning time (windows
+        use this to describe their current state). Don't pass a bound
+        method or closure over the object; the check holds it strongly
+        and would itself keep the object alive.
         """
         if DEBUG_UI_CLEANUP_CHECKS:
             print(f'adding uicleanup to {obj}')
@@ -461,11 +627,36 @@ class UIV1AppSubsystem(babase.AppSubsystem):
 
             widget.add_delete_callback(foobar)
 
+        if context is None:
+            context = self._describe_widget_context(widget)
+
         self._cleanupchecks.append(
             _UICleanupCheck(
-                obj=weakref.ref(obj), widget=widget, widget_death_time=None
+                obj=weakref.ref(obj),
+                widget=widget,
+                widget_death_time=None,
+                context=context,
             )
         )
+
+    def _describe_widget_context(self, widget: bauiv1.Widget) -> str:
+        """Describe a live widget by its id and the window it is in."""
+        wid = widget.id
+        desc = (
+            f"widget '{wid}'" if wid else f'{widget.get_widget_type()} widget'
+        )
+        # Name the main window if the widget lives under its container
+        # (that container itself sits under the shared ui root, so we
+        # look for it among the ancestors rather than at the top).
+        mainwindow = self.get_main_window()
+        if mainwindow is not None:
+            mainroot = mainwindow.get_root_widget()
+            ancestor = widget.parent
+            while ancestor is not None:
+                if ancestor is mainroot:
+                    return f'{desc} in {mainwindow.window_describe()}'
+                ancestor = ancestor.parent
+        return desc
 
     def auxiliary_window_activate(
         self,
@@ -487,104 +678,16 @@ class UIV1AppSubsystem(babase.AppSubsystem):
         If a non-matching auxiliary window exists in the stack, this
         call will back out past that and replace it with this
         (effectively ending the old side-quest and starting a new one).
+
+        With no main window up (mid-game, with just an overlay such as
+        the party window showing), the auxiliary window becomes the
+        top-level one, and backing out of it closes the ui.
         """
-        # pylint: disable=unidiomatic-typecheck
+        from bauiv1._auxwindow import auxiliary_window_activate
 
-        current_main_window = self.get_main_window()
-
-        # Scan our ancestors for auxiliary states matching our type as
-        # well as auxiliary states in general.
-        aux_matching_state: bauiv1.MainWindowState | None = None
-        aux_state: bauiv1.MainWindowState | None = None
-
-        if current_main_window is None:
-            raise RuntimeError(
-                'Not currently handling no-top-level-window case.'
-            )
-
-        state = current_main_window.main_window_back_state
-        while state is not None:
-            assert state.window_type is not None
-            assert state.extra_type_id is not None
-            if state.is_auxiliary:
-                if (
-                    state.window_type is win_type
-                    and state.extra_type_id == win_extra_type_id
-                ):
-                    aux_matching_state = state
-                else:
-                    aux_state = state
-
-            state = state.parent
-
-        # If there's an ancestor auxiliary window-state matching our
-        # type, back out past it (example: poking settings, navigating
-        # down a level or two, and then poking settings again should
-        # back out of settings).
-        if aux_matching_state is not None:
-            current_main_window.main_window_back_state = (
-                aux_matching_state.parent
-            )
-            current_main_window.main_window_back()
-            return
-
-        # If there's an ancestor auxiliary state *not* matching our
-        # type, crop the state and swap in our new auxiliary UI
-        # (example: poking settings, then poking account, then poking
-        # back should end up where things were before the settings
-        # poke).
-        if aux_state is not None:
-            # Blow away the window stack and build a fresh one.
-            self.clear_main_window()
-            self.set_main_window(
-                win_create_call(),
-                from_window=False,  # Disable from-check.
-                back_state=aux_state.parent,
-                suppress_warning=True,
-                is_auxiliary=True,
-                extra_type_id=win_extra_type_id,
-            )
-            return
-
-        # Ok, no auxiliary states found. Now if current window is
-        # auxiliary and the type/extra-id matches, simply do a back.
-        if (
-            current_main_window.main_window_is_auxiliary
-            and type(current_main_window) is win_type
-            and current_main_window.main_window_extra_type_id
-            == win_extra_type_id
-        ):
-            current_main_window.main_window_back()
-            return
-
-        # If current window is auxiliary but type/extra-id doesn't match,
-        # swap it out for our new auxiliary UI.
-        if current_main_window.main_window_is_auxiliary:
-            self.clear_main_window()
-            self.set_main_window(
-                win_create_call(),
-                from_window=False,  # Disable from-check.
-                back_state=current_main_window.main_window_back_state,
-                suppress_warning=True,
-                is_auxiliary=True,
-                extra_type_id=win_extra_type_id,
-            )
-            return
-
-        # Ok, no existing auxiliary stuff was found period. Just
-        # navigate forward to this UI.
-        new_main_win = current_main_window.main_window_replace(
-            win_create_call,
-            is_auxiliary=True,
-            extra_type_id=win_extra_type_id,
+        auxiliary_window_activate(
+            self, win_type, win_create_call, win_extra_type_id
         )
-
-        # We should always be allowed to replace the main win in this
-        # case.
-        assert new_main_win is not None
-
-        # Make sure what got made exactly matches the type we were passed.
-        assert type(new_main_win) is win_type
 
     def _schedule_main_win_recreate(self) -> None:
 
@@ -628,36 +731,62 @@ class UIV1AppSubsystem(babase.AppSubsystem):
             return
 
         mainwindow = self.get_main_window()
+        force = self._force_win_recreate
+        self._force_win_recreate = False
 
         # Can't recreate what doesn't exist.
         if mainwindow is None:
             return
 
         virtual_screen_size = babase.get_virtual_screen_size()
+        virtual_outer_rect = babase.get_virtual_outer_rect()
         uiscale = babase.app.ui_v1.uiscale
 
         # These should always get actual values when a main-window is
         # assigned so should never still be None here.
         assert self._last_win_recreate_uiscale is not None
         assert self._last_win_recreate_screen_size is not None
+        assert self._last_win_recreate_outer_rect is not None
 
-        # If uiscale hasn't changed and our screen-size hasn't either
-        # (or it has but we don't care) then we're done.
-        if uiscale is self._last_win_recreate_uiscale and (
-            virtual_screen_size == self._last_win_recreate_screen_size
-            or not mainwindow.refreshes_on_screen_size_changes
+        # If uiscale hasn't changed and neither has our screen-size or
+        # outer-rect (or they have but we don't care) then we're done.
+        # The outer rect matters even when virtual res is unchanged:
+        # full-screen windows may fit their backings to it.
+        # (A requested recreate goes ahead regardless.)
+        if (
+            not force
+            and uiscale is self._last_win_recreate_uiscale
+            and (
+                (
+                    virtual_screen_size == self._last_win_recreate_screen_size
+                    and virtual_outer_rect == self._last_win_recreate_outer_rect
+                )
+                or not mainwindow.refreshes_on_screen_size_changes
+            )
         ):
             return
 
-        # Do the recreate.
-        winstate = self.save_main_window_state(mainwindow)
-        self.clear_main_window(transition='instant')
-        self.restore_main_window_state(winstate)
+        # Do the recreate. Force an empty context for this: timers fire
+        # under whatever context they were created in, and if the
+        # schedule call came from code running under an activity context
+        # (a scale/screen-size change driven from game code or an
+        # automation exec) the window creation below would otherwise
+        # refuse — after the old window was already cleared, leaving no
+        # main window at all.
+        with babase.ContextRef.empty():
+            self._main_window_recreate_in_progress = True
+            try:
+                winstate = self.save_main_window_state(mainwindow)
+                self.clear_main_window(transition='instant')
+                self.restore_main_window_state(winstate)
+            finally:
+                self._main_window_recreate_in_progress = False
 
         # Store the size we created this for to avoid redundant
         # future recreates.
         self._last_win_recreate_uiscale = uiscale
         self._last_win_recreate_screen_size = virtual_screen_size
+        self._last_win_recreate_outer_rect = virtual_outer_rect
 
     def _upkeep(self) -> None:
         """Run UI cleanup checks, etc. should be called periodically."""
@@ -679,21 +808,97 @@ class UIV1AppSubsystem(babase.AppSubsystem):
                 remainingchecks.append(check)
                 if not check.widget:
                     check.widget_death_time = now
+            elif now - check.widget_death_time > 5.0:
+                # Widget was already dead and it's been too long. We
+                # complain whether or not a reference cycle is involved;
+                # such objects should die deterministically with their
+                # widget (and the app runs cyclic gc only during
+                # transitions, so a cycle would linger regardless).
+                context = check.context
+                if not isinstance(context, str):
+                    context = context(obj)
+                babase.uilog.warning(
+                    '%s outlived its widget by 5s (%s). Use weakrefs or'
+                    ' otherwise break reference cycles to fix this.'
+                    ' Referrers: %s.',
+                    type(obj).__name__,
+                    context,
+                    _describe_referrers(obj),
+                )
             else:
-                # Widget was already dead; complain if its been too long.
-                if now - check.widget_death_time > 5.0:
-                    print(
-                        'WARNING:',
-                        obj,
-                        'is still alive 5 second after its Widget died;'
-                        ' you might have a memory leak. Look for circular'
-                        ' references or outside things referencing your Window'
-                        ' class instance. See efro.debug module'
-                        ' for tools that can help debug this sort of thing.',
-                    )
-                else:
-                    remainingchecks.append(check)
+                remainingchecks.append(check)
         self._cleanupchecks = remainingchecks
+
+
+def _describe_referrers(obj: Any) -> str:
+    """One line naming what refers to a leaked object.
+
+    Cycle glue is nearly always a closure or an attribute container, so
+    those are resolved one step further to the function or owner that
+    holds them; anything else is named by type. The referrer lists are
+    dropped before returning so this holds nothing alive itself.
+    """
+    descs: list[str] = []
+    referrers = gc.get_referrers(obj)
+    for ref in referrers:
+        # Our own frame(s) refer to obj; not interesting.
+        if isinstance(ref, types.FrameType):
+            continue
+        descs.append(_describe_referrer(ref, obj))
+    del referrers
+
+    counts: dict[str, int] = {}
+    for desc in descs:
+        counts[desc] = counts.get(desc, 0) + 1
+    parts = [f'{d} x{n}' if n > 1 else d for d, n in counts.items()]
+    limit = 6
+    if len(parts) > limit:
+        parts = parts[:limit] + [f'{len(parts) - limit} more']
+    return ', '.join(parts) if parts else 'none found'
+
+
+def _describe_referrer(ref: Any, obj: Any) -> str:
+    """Describe one referrer, resolving closures and attribute containers."""
+    if isinstance(ref, types.FunctionType):
+        return f'function {ref.__qualname__}'
+    if isinstance(ref, types.CellType):
+        # A function holds its closure cells through a tuple, so the
+        # function is two hops away: cell <- tuple <- function.
+        for closure in gc.get_referrers(ref):
+            if not isinstance(closure, tuple):
+                continue
+            for holder in gc.get_referrers(closure):
+                if (
+                    isinstance(holder, types.FunctionType)
+                    and holder.__closure__ is closure
+                ):
+                    return f'closure of {holder.__qualname__}'
+        return 'cell'
+    if isinstance(ref, (dict, list, tuple, set)):
+        for holder in gc.get_referrers(ref):
+            attrs = getattr(holder, '__dict__', None)
+            if not isinstance(attrs, dict):
+                continue
+            if attrs is ref:
+                return _describe_attrs_owner(holder, obj)
+            for name, val in attrs.items():
+                if val is ref:
+                    return (
+                        f'{type(ref).__name__} {type(holder).__name__}.{name}'
+                    )
+    return type(ref).__name__
+
+
+def _describe_attrs_owner(holder: Any, obj: Any) -> str:
+    """Describe an object whose ``__dict__`` refers to obj."""
+    # Name module globals outright; an unexpected one in __main__ is
+    # nearly always something a console session or automation exec
+    # left behind.
+    if isinstance(holder, types.ModuleType):
+        name = next((n for n, v in vars(holder).items() if v is obj), None)
+        if name is not None:
+            return f"global '{name}' in {holder.__name__}"
+    return f'attributes of {type(holder).__name__}'
 
 
 @dataclass
@@ -703,3 +908,8 @@ class _UICleanupCheck:
     obj: weakref.ref
     widget: bauiv1.Widget
     widget_death_time: float | None
+
+    #: Where the object lived, for the warning: a string captured at
+    #: registration, or a function of the object called at warning
+    #: time (never a bound method, which would hold the object).
+    context: str | Callable[[Any], str]

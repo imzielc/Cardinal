@@ -1,10 +1,13 @@
 {
  "asset_package_versions": {
-  "a-0.babuiltinassets.260606": {
+  "1345": {
+   "apverid": "a-0.babuiltinassets.261122",
    "flavor_manifests": {
+    "audio/null.regular": "00c1192506965b56434a4ccfb8ee4c2d90e396987fa1d256782c7e8934ba8a27",
     "constant": "6119cce59862c7e246de2f2d0879d86b55ae8619dd01394f39cb401d075b088b",
-    "language/eng": "6119cce59862c7e246de2f2d0879d86b55ae8619dd01394f39cb401d075b088b",
-    "textures/null.gamma.regular": "997b71b68a6b4c836fe9c44e49674abd9baea8234e26560b59a9d068d8c45535"
+    "language/eng": "76fb0e0b4e0cbcab0f080619cbe6fa35753686a750104af04b98f5882b940137",
+    "meshes/null.regular": "d51158d171b9d630caa88d0d0ae5eab369ac18d5f24eff7527837e38d88843d7",
+    "textures/null.gamma.regular": "dfbf6c0af142a96b09b4eeb84cce1d290688d55a4082764d4537c67164d74876"
    }
   }
  }

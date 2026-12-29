@@ -1,14 +1,15 @@
 # Released under the MIT License. See LICENSE for details.
 #
-"""Implements the in-gmae menu window."""
-
-from __future__ import annotations
+"""Implements the in-game menu window."""
 
 from typing import TYPE_CHECKING, override
 import logging
 
+import bacommon.hostui as hui
 import bauiv1 as bui
+from bauiv1 import _classicassets
 import bascenev1 as bs
+from bauiv1lib.hostdocui import show_host_docui_window, button_label
 
 if TYPE_CHECKING:
     from typing import Any, Callable
@@ -100,7 +101,7 @@ class InGameMenuWindow(bui.MainWindow):
                 scale=scale,
                 size=(self._button_width, self._button_height),
                 autoselect=self._use_autoselect,
-                label=bui.Lstr(resource='replayEndText'),
+                label=_classicassets.strings.in_game_menu.end_replay,
                 on_activate_call=self._confirm_end_replay,
             )
         elif bs.get_foreground_host_session() is not None:
@@ -111,13 +112,10 @@ class InGameMenuWindow(bui.MainWindow):
                 scale=scale,
                 size=(self._button_width, self._button_height),
                 autoselect=self._use_autoselect,
-                label=bui.Lstr(
-                    resource=self._r
-                    + (
-                        '.endTestText'
-                        if self._is_benchmark()
-                        else '.endGameText'
-                    )
+                label=(
+                    _classicassets.strings.in_game_menu.end_test
+                    if self._is_benchmark()
+                    else _classicassets.strings.in_game_menu.end_game
                 ),
                 on_activate_call=(
                     self._confirm_end_test
@@ -135,7 +133,7 @@ class InGameMenuWindow(bui.MainWindow):
                 scale=scale,
                 size=(self._button_width, self._button_height),
                 autoselect=self._use_autoselect,
-                label=bui.Lstr(resource=f'{self._r}.leavePartyText'),
+                label=_classicassets.strings.in_game_menu.leave_party,
                 on_activate_call=self._confirm_leave_party,
             )
 
@@ -161,9 +159,8 @@ class InGameMenuWindow(bui.MainWindow):
                 v_offs = -100
             self._replay_speed_text = bui.textwidget(
                 parent=self._root_widget,
-                text=bui.Lstr(
-                    resource='watchWindow.playbackSpeedText',
-                    subs=[('${SPEED}', str(1.23))],
+                text=_classicassets.strings.watch.playback_speed(
+                    speed=str(1.23)
                 ),
                 position=(h, v + v_offs + 15 * t_scale),
                 h_align='center',
@@ -236,11 +233,11 @@ class InGameMenuWindow(bui.MainWindow):
                 position=(h - b_size * 0.5, v - b_size - b_buffer_2 + v_offs),
                 button_type='square',
                 size=(b_size, b_size),
-                label=bui.charstr(
+                label=(
                     bui.SpecialChar.PLAY_BUTTON
                     if bs.is_replay_paused()
                     else bui.SpecialChar.PAUSE_BUTTON
-                ),
+                ).value,
                 autoselect=True,
                 on_activate_call=bui.CallStrict(self._pause_or_resume_replay),
             )
@@ -261,7 +258,7 @@ class InGameMenuWindow(bui.MainWindow):
                 parent=self._root_widget,
                 draw_controller=btn,
                 # text='<<',
-                text=bui.charstr(bui.SpecialChar.REWIND_BUTTON),
+                text=bui.SpecialChar.REWIND_BUTTON.value,
                 position=(
                     h - b_size - b_buffer_1 * 2,
                     v - b_size * 0.5 - b_buffer_2 + 5 * t_scale + v_offs,
@@ -288,7 +285,7 @@ class InGameMenuWindow(bui.MainWindow):
                 parent=self._root_widget,
                 draw_controller=btn,
                 # text='>>',
-                text=bui.charstr(bui.SpecialChar.FAST_FORWARD_BUTTON),
+                text=bui.SpecialChar.FAST_FORWARD_BUTTON.value,
                 position=(
                     h + b_size + b_buffer_1 * 2,
                     v - b_size * 0.5 - b_buffer_2 + 5 * t_scale + v_offs,
@@ -305,99 +302,39 @@ class InGameMenuWindow(bui.MainWindow):
     def _forward_replay(self) -> None:
         bs.seek_replay(2 * pow(2, bs.get_replay_speed_exponent()))
 
-    def _refresh_in_game(
-        self, positions: list[tuple[float, float, float]]
-    ) -> tuple[float, float, float]:
-        assert bui.app.classic is not None
-        custom_menu_entries: list[dict[str, Any]] = []
+    def _get_custom_menu_entries(self) -> list[dict[str, Any]]:
+        """Custom entries the current (locally hosted) session defines."""
         session = bs.get_foreground_host_session()
-        if session is not None:
-            try:
-                custom_menu_entries = session.get_custom_menu_entries()
-                for cme in custom_menu_entries:
-                    cme_any: Any = cme  # Type check may not hold true.
-                    if (
-                        not isinstance(cme_any, dict)
-                        or 'label' not in cme
-                        or not isinstance(cme['label'], (str, bui.Lstr))
-                        or 'call' not in cme
-                        or not callable(cme['call'])
-                    ):
-                        raise ValueError(
-                            'invalid custom menu entry: ' + str(cme)
-                        )
-            except Exception:
-                custom_menu_entries = []
-                logging.exception(
-                    'Error getting custom menu entries for %s.', session
-                )
-        variant = bui.app.env.variant
-        vart = type(variant)
-        arcade_or_demo = variant is vart.ARCADE or variant is vart.DEMO
-
-        self._width = 250.0
-        self._height = 250.0 if self._input_player else 180.0
-        if arcade_or_demo and self._input_player:
-            self._height -= 40
-        # if not self._have_settings_button:
-        self._height -= 50
-        if self._connected_to_remote_player:
-            # In this case we have a leave *and* a disconnect button.
-            self._height += 50
-        self._height += 50 * (len(custom_menu_entries))
-        uiscale = bui.app.ui_v1.uiscale
-        bui.containerwidget(
-            edit=self._root_widget,
-            size=(self._width, self._height),
-            scale=(
-                2.15
-                if uiscale is bui.UIScale.SMALL
-                else 1.6 if uiscale is bui.UIScale.MEDIUM else 1.0
-            ),
-        )
-        h = 125.0
-        v = self._height - 80.0 if self._input_player else self._height - 60
-        h_offset = 0
-        d_h_offset = 0
-        v_offset = -50
-
-        for _i in range(6 + len(custom_menu_entries)):
-            positions.append((h, v, 1.0))
-            v += v_offset
-            h += h_offset
-            h_offset += d_h_offset
-
-        # Player name if applicable.
-        if self._input_player:
-            player_name = self._input_player.getname()
-            h, v, scale = positions[self._p_index]
-            v += 35
-            bui.textwidget(
-                parent=self._root_widget,
-                position=(h - self._button_width / 2, v),
-                size=(self._button_width, self._button_height),
-                color=(1, 1, 1, 0.5),
-                scale=0.7,
-                h_align='center',
-                text=bui.Lstr(value=player_name),
+        if session is None:
+            return []
+        try:
+            custom_menu_entries = session.get_custom_menu_entries()
+            for cme in custom_menu_entries:
+                cme_any: Any = cme  # Type check may not hold true.
+                if (
+                    not isinstance(cme_any, dict)
+                    or 'label' not in cme
+                    or not isinstance(
+                        cme['label'], (str, bui.Lstr, bui.LangStr)
+                    )
+                    or 'call' not in cme
+                    or not callable(cme['call'])
+                ):
+                    raise ValueError('invalid custom menu entry: ' + str(cme))
+        except Exception:
+            logging.exception(
+                'Error getting custom menu entries for %s.', session
             )
-        else:
-            player_name = ''
-        h, v, scale = positions[self._p_index]
-        self._p_index += 1
-        btn = bui.buttonwidget(
-            parent=self._root_widget,
-            id=f'{self.main_window_id_prefix}|resume',
-            position=(h - self._button_width / 2, v),
-            size=(self._button_width, self._button_height),
-            scale=scale,
-            label=bui.Lstr(resource=f'{self._r}.resumeText'),
-            autoselect=self._use_autoselect,
-            on_activate_call=self._resume,
-        )
-        bui.containerwidget(edit=self._root_widget, cancel_button=btn)
+            return []
+        return custom_menu_entries
 
-        # Add any custom options defined by the current game.
+    def _add_extra_buttons(
+        self,
+        positions: list[tuple[float, float, float]],
+        custom_menu_entries: list[dict[str, Any]],
+        host_buttons: list[hui.Button],
+    ) -> None:
+        """Add the custom entries and host buttons, in that order."""
         for i, entry in enumerate(custom_menu_entries):
             h, v, scale = positions[self._p_index]
             self._p_index += 1
@@ -424,6 +361,105 @@ class InGameMenuWindow(bui.MainWindow):
                 autoselect=self._use_autoselect,
             )
 
+        for i, button in enumerate(host_buttons):
+            h, v, scale = positions[self._p_index]
+            self._p_index += 1
+            btn = bui.buttonwidget(
+                parent=self._root_widget,
+                id=f'{self.main_window_id_prefix}|host{i}',
+                position=(h - self._button_width / 2, v),
+                size=(self._button_width, self._button_height),
+                scale=scale,
+                label=button_label(button),
+                autoselect=self._use_autoselect,
+            )
+            bui.buttonwidget(
+                edit=btn,
+                on_activate_call=bui.CallStrict(
+                    show_host_docui_window, button, origin_widget=btn
+                ),
+            )
+
+    def _refresh_in_game(
+        self, positions: list[tuple[float, float, float]]
+    ) -> tuple[float, float, float]:
+        assert bui.app.classic is not None
+        custom_menu_entries = self._get_custom_menu_entries()
+
+        # Plus any defined by our host (or by us, if we're hosting).
+        host_buttons = bui.app.classic.host_ui.get_shown_buttons(
+            hui.ButtonPlacement.IN_GAME_MENU
+        )
+        num_extras = len(custom_menu_entries) + len(host_buttons)
+
+        variant = bui.app.env.variant
+        vart = type(variant)
+        arcade_or_demo = variant is vart.ARCADE or variant is vart.DEMO
+
+        self._width = 250.0
+        self._height = 250.0 if self._input_player else 180.0
+        if arcade_or_demo and self._input_player:
+            self._height -= 40
+        # if not self._have_settings_button:
+        self._height -= 50
+        if self._connected_to_remote_player:
+            # In this case we have a leave *and* a disconnect button.
+            self._height += 50
+        self._height += 50 * num_extras
+        uiscale = bui.app.ui_v1.uiscale
+        bui.containerwidget(
+            edit=self._root_widget,
+            size=(self._width, self._height),
+            scale=(
+                2.15
+                if uiscale is bui.UIScale.SMALL
+                else 1.6 if uiscale is bui.UIScale.MEDIUM else 1.0
+            ),
+        )
+        h = 125.0
+        v = self._height - 80.0 if self._input_player else self._height - 60
+        h_offset = 0
+        d_h_offset = 0
+        v_offset = -50
+
+        for _i in range(6 + num_extras):
+            positions.append((h, v, 1.0))
+            v += v_offset
+            h += h_offset
+            h_offset += d_h_offset
+
+        # Player name if applicable.
+        if self._input_player:
+            player_name = self._input_player.getname()
+            h, v, scale = positions[self._p_index]
+            v += 35
+            bui.textwidget(
+                parent=self._root_widget,
+                position=(h - self._button_width / 2, v),
+                size=(self._button_width, self._button_height),
+                color=(1, 1, 1, 0.5),
+                scale=0.7,
+                h_align='center',
+                text=player_name,
+            )
+        else:
+            player_name = ''
+        h, v, scale = positions[self._p_index]
+        self._p_index += 1
+        btn = bui.buttonwidget(
+            parent=self._root_widget,
+            id=f'{self.main_window_id_prefix}|resume',
+            position=(h - self._button_width / 2, v),
+            size=(self._button_width, self._button_height),
+            scale=scale,
+            label=_classicassets.strings.in_game_menu.resume,
+            autoselect=self._use_autoselect,
+            on_activate_call=self._resume,
+        )
+        bui.containerwidget(edit=self._root_widget, cancel_button=btn)
+
+        self._add_extra_buttons(positions, custom_menu_entries, host_buttons)
+
         # Add a 'leave' button if the menu-owner has a player.
         if (self._input_player or self._connected_to_remote_player) and not (
             arcade_or_demo
@@ -441,17 +477,17 @@ class InGameMenuWindow(bui.MainWindow):
                 autoselect=self._use_autoselect,
             )
 
+            txt: str | bui.LangStr
             if (
                 player_name != ''
                 and player_name[0] != '<'
                 and player_name[-1] != '>'
             ):
-                txt = bui.Lstr(
-                    resource=f'{self._r}.justPlayerText',
-                    subs=[('${NAME}', player_name)],
+                txt = _classicassets.strings.in_game_menu.just_player(
+                    name=player_name
                 )
             else:
-                txt = bui.Lstr(value=player_name)
+                txt = player_name
             bui.textwidget(
                 parent=self._root_widget,
                 position=(
@@ -461,7 +497,7 @@ class InGameMenuWindow(bui.MainWindow):
                     * (0.64 if player_name != '' else 0.5),
                 ),
                 size=(0, 0),
-                text=bui.Lstr(resource=f'{self._r}.leaveGameText'),
+                text=_classicassets.strings.in_game_menu.leave_game,
                 scale=(0.83 if player_name != '' else 1.0),
                 color=(0.75, 1.0, 0.7),
                 h_align='center',
@@ -492,9 +528,8 @@ class InGameMenuWindow(bui.MainWindow):
         actual_speed = pow(2.0, bs.get_replay_speed_exponent())
         bui.textwidget(
             edit=self._replay_speed_text,
-            text=bui.Lstr(
-                resource='watchWindow.playbackSpeedText',
-                subs=[('${SPEED}', str(actual_speed))],
+            text=_classicassets.strings.watch.playback_speed(
+                speed=str(actual_speed)
             ),
         )
 
@@ -503,13 +538,13 @@ class InGameMenuWindow(bui.MainWindow):
             bs.resume_replay()
             bui.buttonwidget(
                 edit=self._pause_resume_button,
-                label=bui.charstr(bui.SpecialChar.PAUSE_BUTTON),
+                label=bui.SpecialChar.PAUSE_BUTTON.value,
             )
         else:
             bs.pause_replay()
             bui.buttonwidget(
                 edit=self._pause_resume_button,
-                label=bui.charstr(bui.SpecialChar.PLAY_BUTTON),
+                label=bui.SpecialChar.PLAY_BUTTON.value,
             )
 
     def _is_benchmark(self) -> bool:
@@ -529,7 +564,7 @@ class InGameMenuWindow(bui.MainWindow):
         # accident in a fit of button mashing and this will help reduce
         # damage.
         ConfirmWindow(
-            bui.Lstr(resource=f'{self._r}.exitToMenuText'),
+            _classicassets.strings.in_game_menu.exit_to_menu_confirm,
             self._end_game,
             cancel_is_selected=True,
             origin_widget=self._end_button,
@@ -543,7 +578,7 @@ class InGameMenuWindow(bui.MainWindow):
         # accident in a fit of button mashing and this will help reduce
         # damage.
         ConfirmWindow(
-            bui.Lstr(resource=f'{self._r}.exitToMenuText'),
+            _classicassets.strings.in_game_menu.exit_to_menu_confirm,
             self._end_game,
             cancel_is_selected=True,
             origin_widget=self._end_button,
@@ -557,7 +592,7 @@ class InGameMenuWindow(bui.MainWindow):
         # accident in a fit of button mashing and this will help reduce
         # damage.
         ConfirmWindow(
-            bui.Lstr(resource=f'{self._r}.exitToMenuText'),
+            _classicassets.strings.in_game_menu.exit_to_menu_confirm,
             self._end_game,
             cancel_is_selected=True,
             origin_widget=self._end_button,
@@ -571,7 +606,7 @@ class InGameMenuWindow(bui.MainWindow):
         # accident in a fit of button mashing and this will help reduce
         # damage.
         ConfirmWindow(
-            bui.Lstr(resource=f'{self._r}.leavePartyConfirmText'),
+            _classicassets.strings.in_game_menu.leave_party_confirm,
             self._leave_party,
             cancel_is_selected=True,
             origin_widget=self._end_button,
@@ -615,13 +650,6 @@ class InGameMenuWindow(bui.MainWindow):
         assert classic is not None
         classic.resume()
 
+        # (Anything waiting for the menu to go away runs once it has;
+        # see ClassicAppMode.on_main_ui_dismissed().)
         bui.app.ui_v1.clear_main_window()
-
-        # If there's callbacks waiting for us to resume, call them.
-        for call in classic.main_menu_resume_callbacks:
-            try:
-                call()
-            except Exception:
-                logging.exception('Error in classic resume callback.')
-
-        classic.main_menu_resume_callbacks.clear()

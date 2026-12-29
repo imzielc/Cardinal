@@ -2,12 +2,12 @@
 #
 """Provides UI for test settings."""
 
-from __future__ import annotations
-
 import copy
 from typing import TYPE_CHECKING, override
 
 import bauiv1 as bui
+from bauiv1 import _commonassets, _classicassets
+from bauiv1lib.utils import apply_toolbar_scroll_fades, get_screen_margins
 
 if TYPE_CHECKING:
     from typing import Any, Callable
@@ -18,7 +18,7 @@ class TestingWindow(bui.MainWindow):
 
     def __init__(
         self,
-        title: bui.Lstr,
+        title: bui.Lstr | bui.LangStr,
         entries: list[dict[str, Any]],
         transition: str | None = 'in_right',
         origin_widget: bui.Widget | None = None,
@@ -52,6 +52,33 @@ class TestingWindow(bui.MainWindow):
         self._scroll_height = target_height - 47
         self._scroll_bottom = yoffs - 78 - self._scroll_height
 
+        # In small ui we extend our scrollable area out into the side
+        # screen margins (space between the virtual bounds and the
+        # actual screen edges) while keeping content laid out within the
+        # virtual bounds.
+        margin_left, margin_right, _, _ = (
+            get_screen_margins(scale)
+            if uiscale is bui.UIScale.SMALL
+            else (0.0, 0.0, 0.0, 0.0)
+        )
+
+        # In small ui we also extend the scroll's top edge all the way
+        # up to the top of the virtual bounds; a fade then keeps our
+        # title and info text legible over any content scrolled up
+        # there. Content gets padded to stay exactly where it would be
+        # with the top edge in its standard spot below the title.
+        top_extend = (
+            (0.5 * self._height + 0.5 * (screensize[1] / scale))
+            - (self._scroll_bottom + self._scroll_height)
+            if uiscale is bui.UIScale.SMALL
+            else 0.0
+        )
+
+        # A bit of extra padding above our content so the fade under
+        # the title doesn't eat into our top row when scrolled to the
+        # top.
+        top_pad = 15.0
+
         super().__init__(
             root_widget=bui.containerwidget(
                 size=(self._width, self._height),
@@ -81,13 +108,36 @@ class TestingWindow(bui.MainWindow):
                 size=(60, 60),
                 scale=0.8,
                 text_scale=1.2,
-                label=bui.charstr(bui.SpecialChar.BACK),
+                label=bui.SpecialChar.BACK.value,
                 button_type='backSmall',
                 on_activate_call=self.main_window_back,
             )
             bui.containerwidget(edit=self._root_widget, cancel_button=btn)
 
         self.title = title
+        self._scrollwidget = bui.scrollwidget(
+            parent=self._root_widget,
+            size=(
+                self._scroll_width + margin_left + margin_right,
+                self._scroll_height + top_extend,
+            ),
+            position=(
+                self._width * 0.5 - self._scroll_width * 0.5 - margin_left,
+                self._scroll_bottom,
+            ),
+            highlight=False,
+            border_opacity=0.4,
+            center_small_content_horizontally=True,
+            fading_scrollbar=True,
+        )
+        bui.containerwidget(edit=self._scrollwidget, claims_left_right=True)
+
+        # Our scroll area extends up past our title; fade content out
+        # toward the top so the title and info text, drawn after the
+        # scroll area, stay legible over anything scrolled up there.
+        if uiscale is bui.UIScale.SMALL:
+            apply_toolbar_scroll_fades(self._scrollwidget, bottom_fade=0.0)
+
         bui.textwidget(
             parent=self._root_widget,
             position=(
@@ -115,24 +165,15 @@ class TestingWindow(bui.MainWindow):
             h_align='center',
             v_align='center',
             maxwidth=self._scroll_width * 0.75,
-            text=bui.Lstr(resource='settingsWindowAdvanced.forTestingText'),
+            text=_classicassets.strings.settings.testing.for_testing_note,
         )
-        self._scrollwidget = bui.scrollwidget(
-            parent=self._root_widget,
-            size=(self._scroll_width, self._scroll_height),
-            position=(
-                self._width * 0.5 - self._scroll_width * 0.5,
-                self._scroll_bottom,
-            ),
-            highlight=False,
-            border_opacity=0.4,
-        )
-        bui.containerwidget(edit=self._scrollwidget, claims_left_right=True)
 
         self._spacing = 50
 
         self._sub_width = self._scroll_width * 0.95
-        self._sub_height = 50 + len(self._entries) * self._spacing + 60
+        self._sub_height = (
+            50 + len(self._entries) * self._spacing + 60 + top_extend + top_pad
+        )
         self._subcontainer = bui.containerwidget(
             parent=self._scrollwidget,
             size=(self._sub_width, self._sub_height),
@@ -140,7 +181,9 @@ class TestingWindow(bui.MainWindow):
         )
 
         h = 230
-        v = self._sub_height - 48
+        # (start below the top-edge extension plus padding so content
+        # sits just below the title and the heart of our top fade).
+        v = self._sub_height - top_extend - top_pad - 48
 
         for i, entry in enumerate(self._entries):
             entry_name = entry['name']
@@ -206,7 +249,7 @@ class TestingWindow(bui.MainWindow):
             autoselect=True,
             size=(200, 50),
             position=(self._sub_width * 0.5 - 100, v),
-            label=bui.Lstr(resource='settingsWindowAdvanced.resetText'),
+            label=_commonassets.strings.actions.reset,
             right_widget=btn,
             on_activate_call=self._on_reset_press,
         )

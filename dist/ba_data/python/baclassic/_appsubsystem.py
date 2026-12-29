@@ -4,27 +4,31 @@
 
 """Provides classic app subsystem."""
 
-from __future__ import annotations
-
+import sys
 import time
 import random
 import logging
 import weakref
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, override, assert_never, final
+from typing import TYPE_CHECKING, override, final
 
 from efro.dataclassio import dataclass_from_dict
 import babase
 import bauiv1
+from bauiv1 import _classiccatalogassets as uicatalogassets
+from bauiv1 import _classicassets as uiclassicassets
 import bascenev1
+from bascenev1 import _classicassets
 
 import _baclassic
 from baclassic._music import MusicSubsystem
 from baclassic._accountv1 import AccountV1Subsystem
-from baclassic._net import MasterServerResponseType, MasterServerV1CallThread
+from baclassic._net import MasterServerResponseType, master_server_v1_request
 from baclassic._achievement import AchievementSubsystem
 from baclassic._tips import get_all_tips
 from baclassic._store import StoreSubsystem
+from baclassic._characterpreview import CharacterPreview
+from baclassic._cloudprofiles import CloudProfiles
 from baclassic import _input
 
 if TYPE_CHECKING:
@@ -39,6 +43,12 @@ if TYPE_CHECKING:
 
     from baclassic._servermode import ServerController
     from baclassic._net import MasterServerCallback
+    from baclassic._clienteffect import EffectTargets
+    from baclassic._hostui import HostUISubsystem
+
+#: Module holding host-ui; loaded only once it looks needed (see
+#: ClassicAppSubsystem.host_ui).
+_HOST_UI_MODULE = 'baclassic._hostui'
 
 
 class ClassicAppSubsystem(babase.AppSubsystem):
@@ -85,6 +95,15 @@ class ClassicAppSubsystem(babase.AppSubsystem):
         #: device but should be mostly constant.
         device_signature: str
 
+        #: List of classic-inventory purchase legacy-ids owned by
+        #: the connecting account (e.g. ``'characters.kronk'``).
+        #: ``None`` when the master server isn't able to determine
+        #: this — for example on older master-server versions or
+        #: when the account has no classic-inventory record. Custom
+        #: handlers should treat ``None`` as "unknown" and not as
+        #: "owns nothing".
+        classic_purchases: list[str] | None = None
+
     @dataclass
     class V2AuthResponse:
         """What a V2 auth handler returns."""
@@ -93,10 +112,8 @@ class ClassicAppSubsystem(babase.AppSubsystem):
         allow: bool
 
         #: A message to be shown to the client if allow is False. A
-        #: defualt rejection message will be shown if none is present
-        #: here. This will be translated using the 'serverResponses'
-        #: translation category so it can be good to use one of the
-        #: entries there if your server has multilingual users.
+        #: default (localized) rejection message is shown if this is
+        #: None. Clients show this text verbatim; it is not translated.
         error_message: str | None = None
 
     @dataclass
@@ -106,6 +123,20 @@ class ClassicAppSubsystem(babase.AppSubsystem):
         account_id: str
         account_tag: str
         player_profiles: dict
+        #: List of classic-inventory purchase legacy-ids owned by
+        #: the connecting account, or ``None`` when the master
+        #: server didn't provide one (unknown — fall back to the
+        #: legacy hacky character-list path).
+        classic_purchases: list[str] | None
+        #: The account's cloud profiles, each as one cloud-composed
+        #: character json (name + icon + spaz), or ``None`` when the
+        #: master server didn't provide them (older master or
+        #: unknown) — in which case the lobby falls back to the
+        #: legacy ``player_profiles`` with the legacy-profile warning.
+        cloud_characters: list[str] | None
+        #: The account's name depiction json as the master server
+        #: composed it, or ``None`` when it didn't send one.
+        account_name_depiction: str | None
         expire_time: float
 
     from baclassic._music import MusicPlayMode
@@ -119,8 +150,8 @@ class ClassicAppSubsystem(babase.AppSubsystem):
         self.store = StoreSubsystem()
         self.music = MusicSubsystem()
 
-        # Co-op Campaigns.
-        self.campaigns: dict[str, bascenev1.Campaign] = {}
+        # Co-op Campaigns (built on first access; see campaigns).
+        self._campaigns: dict[str, bascenev1.Campaign] | None = None
         self.custom_coop_practice_games: list[str] = []
 
         # Lobby.
@@ -129,7 +160,7 @@ class ClassicAppSubsystem(babase.AppSubsystem):
         self.lobby_account_profile_device_id: int | None = None
 
         # Misc.
-        self.tips: list[str] = []
+        self.tips: list[babase.LangStr] = []
         self.stress_test_update_timer: babase.AppTimer | None = None
         self.stress_test_update_timer_2: babase.AppTimer | None = None
         self.value_test_defaults: dict = {}
@@ -141,11 +172,22 @@ class ClassicAppSubsystem(babase.AppSubsystem):
         self.gold_pass = False
         self.tickets = 0
         self.tokens = 0
+
+        #: The signed-in account's name as the cloud composes it, a
+        #: :class:`bacommon.depiction.NameDepiction` as json fed live by
+        #: the cloud (empty when signed out or not known yet). Pass it as
+        #: an image or button widget's ``depiction`` to show the name.
+        self.account_name_depiction = ''
+
         self.chest_dock_full = False
         self.purchases: frozenset[str] = frozenset()
 
-        # Main Menu.
-        self.main_menu_last_news_fetch_time: float | None = None
+        #: The primary account's cloud profiles (synced + cached).
+        self.cloud_profiles = CloudProfiles()
+
+        #: Shows characters at the master server's request (someone
+        #: trying one they are building; see ``_characterpreview``).
+        self.character_preview = CharacterPreview()
 
         # Spaz.
         self.spaz_appearances: dict[str, spazappearance.Appearance] = {}
@@ -169,8 +211,6 @@ class ClassicAppSubsystem(babase.AppSubsystem):
         self.v2_auth_datas: dict[str, ClassicAppSubsystem.V2AuthData] = {}
 
         # Logging/debugging.
-        self.log_have_new = False
-        self.log_upload_timer_started = False
         self.printed_live_object_warning = False
 
         # We include this extra hash with shared input-mapping names so
@@ -188,12 +228,30 @@ class ClassicAppSubsystem(babase.AppSubsystem):
         self.ffa_series_length = 24  # Deprecated, left for old mods.
         self.coop_session_args: dict = {}
 
+        # If True, spazzes spawned from this point on omit the
+        # punch-grab protection added in 1.8.0.
+        self.allow_punch_grab = False
+
+        # If True, activities started from this point on give their
+        # spazzes the pre-1.8 physics (limbs and punch simulated in the
+        # main sim), which the 'bomb-jump' trick depends on. Costs
+        # noticeably more bandwidth when hosting.
+        self.legacy_spaz_physics = False
+
         # UI.
         self.first_main_menu = True  # FIXME: Move to mainmenu class.
         self.did_menu_intro = False  # FIXME: Move to mainmenu class.
         self.main_menu_window_refresh_check_count = 0  # FIXME: Mv to mainmenu.
         self.invite_confirm_windows: list[Any] = []  # FIXME: Don't use Any.
         self.party_window: weakref.ref[PartyWindow] | None = None
+
+        # Host-ui; created on first need (see host_ui).
+        self._host_ui: HostUISubsystem | None = None
+        self._host_ui_active = False
+        self._host_ui_watch_timer: babase.AppTimer | None = None
+        self._host_ui_bg_load_started = False
+        self._host_ui_create_when_loaded = False
+
         self.main_menu_resume_callbacks: list = []
         self.saved_ui_state: bauiv1.MainWindowState | None = None
 
@@ -216,7 +274,14 @@ class ClassicAppSubsystem(babase.AppSubsystem):
 
     @final
     async def run_v2_auth_handler(
-        self, request: V2AuthRequest, player_profiles: Any, token: str
+        self,
+        request: V2AuthRequest,
+        *,
+        player_profiles: Any,
+        classic_purchases: list[str] | None,
+        cloud_characters: list[str] | None,
+        account_name_depiction: str | None,
+        token: str,
     ) -> V2AuthResponse:
         """:meta private:"""
         assert babase.in_logic_thread()
@@ -225,11 +290,21 @@ class ClassicAppSubsystem(babase.AppSubsystem):
         # If it was accepted, keep their auth data around just long enough
         # for them to connect.
         if result.allow:
+            if account_name_depiction is not None:
+                # A client is on its way in, so host-ui is about to be
+                # needed; load it off-thread rather than hitching here.
+                host_ui = await self._get_host_ui_async()
+                host_ui.note_account_name_depiction(
+                    request.account_id, account_name_depiction
+                )
             now = time.monotonic()
             self.v2_auth_datas[token] = self.V2AuthData(
                 account_id=request.account_id,
                 account_tag=request.account_tag,
                 player_profiles=player_profiles,
+                classic_purchases=classic_purchases,
+                cloud_characters=cloud_characters,
+                account_name_depiction=account_name_depiction,
                 expire_time=now + 30.0,
             )
 
@@ -242,6 +317,26 @@ class ClassicAppSubsystem(babase.AppSubsystem):
                 }
 
         return result
+
+    @final
+    async def show_character_preview(
+        self, request_id: str, apvernum: int, character: str
+    ) -> tuple[str, str | None]:
+        """Start (or report on) showing a character the server sent.
+
+        Returns ``(state, error)`` with state as the server is told
+        it. For the plus transport's handler, which can't reach
+        classic's own types; see ``_characterpreview``.
+
+        :meta private:
+        """
+        from bacommon.assetpackage import ApverNum
+
+        assert babase.in_logic_thread()
+        state, error = self.character_preview.show(
+            request_id, ApverNum(apvernum), character
+        )
+        return state.value, error
 
     def add_main_menu_close_callback(self, call: Callable[[], Any]) -> None:
         """:meta private:"""
@@ -287,10 +382,6 @@ class ClassicAppSubsystem(babase.AppSubsystem):
         assert isinstance(self._env['platform'], str)
         return self._env['platform']
 
-    def scene_v1_protocol_version(self) -> int:
-        """:meta private:"""
-        return bascenev1.protocol_version()
-
     @property
     def subplatform(self) -> str:
         """String for subplatform.
@@ -310,10 +401,20 @@ class ClassicAppSubsystem(babase.AppSubsystem):
     @override
     def on_app_loading(self) -> None:
         from bascenev1lib.actor import spazappearance
+        from bascenev1lib.actor.controlsguide import (
+            ClassicControlsLocalDisplayHandler,
+        )
         from bascenev1lib import maps as stdmaps
 
         plus = babase.app.plus
         assert plus is not None
+
+        # The classic controls guide is drawn on each machine via a
+        # local-display; wire up its handler.
+        bascenev1.register_local_display_handler(
+            bascenev1.ClassicControlsLocalDisplayConfig,
+            ClassicControlsLocalDisplayHandler,
+        )
 
         env = babase.app.env
         cfg = babase.app.config
@@ -332,7 +433,6 @@ class ClassicAppSubsystem(babase.AppSubsystem):
         stdmaps.register_all_maps()
 
         spazappearance.register_appearances()
-        bascenev1.init_campaigns()
 
         launch_count = cfg.get('launchCount', 0)
         launch_count += 1
@@ -347,7 +447,6 @@ class ClassicAppSubsystem(babase.AppSubsystem):
 
         # If there's a leftover log file, attempt to upload it to the
         # master-server and/or get rid of it.
-        babase.handle_leftover_v1_cloud_log_file()
 
         self.accounts.on_app_loading()
 
@@ -378,7 +477,6 @@ class ClassicAppSubsystem(babase.AppSubsystem):
             and activity.allow_pausing
             and not bascenev1.have_connected_clients()
         ):
-            from babase import Lstr
             from bascenev1 import NodeActor
 
             # FIXME: Shouldn't be touching scene stuff here; should just
@@ -386,7 +484,7 @@ class ClassicAppSubsystem(babase.AppSubsystem):
             with activity.context:
                 globs = activity.globalsnode
                 if not globs.paused:
-                    bascenev1.getsound('refWhistle').play()
+                    _classicassets.audio.ref_whistle.get().play()
                     globs.paused = True
 
                 # FIXME: This should not be an attr on Actor.
@@ -394,7 +492,7 @@ class ClassicAppSubsystem(babase.AppSubsystem):
                     bascenev1.newnode(
                         'text',
                         attrs={
-                            'text': Lstr(resource='pausedByHostText'),
+                            'text': _classicassets.strings.game.paused_by_host,
                             'client_only': True,
                             'flatness': 1.0,
                             'h_align': 'center',
@@ -416,7 +514,7 @@ class ClassicAppSubsystem(babase.AppSubsystem):
             with activity.context:
                 globs = activity.globalsnode
                 if globs.paused:
-                    bascenev1.getsound('refWhistle').play()
+                    _classicassets.audio.ref_whistle.get().play()
                     globs.paused = False
 
                     # FIXME: This should not be an actor attr.
@@ -455,8 +553,8 @@ class ClassicAppSubsystem(babase.AppSubsystem):
                     break
                 if not level.complete:
                     CoopLevelLockedWindow(
-                        campaign.getlevel(levelname).displayname,
-                        campaign.getlevel(level.name).displayname,
+                        campaign.getlevel(levelname).displayname_langstr,
+                        campaign.getlevel(level.name).displayname_langstr,
                     )
                     return False
 
@@ -583,37 +681,6 @@ class ClassicAppSubsystem(babase.AppSubsystem):
 
         _analytics.game_begin_analytics()
 
-    @classmethod
-    def json_prep(cls, data: Any) -> Any:
-        """Return a json-friendly version of the provided data.
-
-        This converts any tuples to lists and any bytes to strings
-        (interpreted as utf-8, ignoring errors). Logs errors (just once)
-        if any data is modified/discarded/unsupported.
-        """
-
-        if isinstance(data, dict):
-            return dict(
-                (cls.json_prep(key), cls.json_prep(value))
-                for key, value in list(data.items())
-            )
-        if isinstance(data, list):
-            return [cls.json_prep(element) for element in data]
-        if isinstance(data, tuple):
-            logging.exception('json_prep encountered tuple')
-            return [cls.json_prep(element) for element in data]
-        if isinstance(data, bytes):
-            try:
-                return data.decode(errors='ignore')
-            except Exception:
-                logging.exception('json_prep encountered utf-8 decode error')
-                return data.decode(errors='ignore')
-        if not isinstance(data, (str, float, bool, type(None), int)):
-            logging.exception(
-                'got unsupported type in json_prep: %s', type(data)
-            )
-        return data
-
     def master_server_v1_get(
         self,
         request: str,
@@ -624,9 +691,9 @@ class ClassicAppSubsystem(babase.AppSubsystem):
 
         :meta private:
         """
-        MasterServerV1CallThread(
+        master_server_v1_request(
             request, 'get', data, callback, MasterServerResponseType.JSON
-        ).start()
+        )
 
     def master_server_v1_post(
         self,
@@ -638,9 +705,9 @@ class ClassicAppSubsystem(babase.AppSubsystem):
 
         :meta private:
         """
-        MasterServerV1CallThread(
+        master_server_v1_request(
             request, 'post', data, callback, MasterServerResponseType.JSON
-        ).start()
+        )
 
     def set_tournament_prize_image(
         self, entry: dict[str, Any], index: int, image: bauiv1.Widget
@@ -673,11 +740,133 @@ class ClassicAppSubsystem(babase.AppSubsystem):
             entry, include_tickets=include_tickets
         )
 
+    @property
+    def campaigns(self) -> dict[str, bascenev1.Campaign]:
+        """Co-op campaigns by name.
+
+        The built-in campaigns get built on first access rather than
+        at launch, since building them imports every co-op game
+        module. The main menu pre-imports those modules in the
+        background, so first access is normally cheap.
+        """
+        if self._campaigns is None:
+            # Set before building; registering goes through here.
+            self._campaigns = {}
+            bascenev1.init_campaigns()
+        return self._campaigns
+
+    @property
+    def host_ui(self) -> HostUISubsystem:
+        """The buttons, pages and party notices a host gives its clients.
+
+        (And shows itself.) Created on first use: most runs never host
+        anyone or join a host that uses it, and its code is costly to
+        load at launch. It gets loaded in the background as soon as it
+        looks needed (a client connecting to us, us connecting to a
+        host, or the main menu warming up), so first use is normally
+        cheap.
+        """
+        if self._host_ui is None:
+            from baclassic._hostui import HostUISubsystem
+
+            host_ui = self._host_ui = HostUISubsystem()
+            self._host_ui_watch_timer = None
+            if self._host_ui_active:
+                # Bring our own ui up to date now rather than on the
+                # next upkeep tick; whoever wanted us may be about to
+                # show what we hold.
+                host_ui.start(tick_now=True)
+        return self._host_ui
+
+    def host_ui_start(self) -> None:
+        """Start host-ui upkeep (as classic app-mode activates).
+
+        :meta private:
+        """
+        self._host_ui_active = True
+        if self._host_ui is not None:
+            self._host_ui.start()
+            return
+
+        # No host-ui yet; watch for signs it's needed.
+        self._host_ui_watch_timer = babase.AppTimer(
+            1.0,
+            babase.WeakCallStrict(self._watch_for_host_ui_need),
+            repeat=True,
+        )
+
+    def host_ui_stop(self) -> None:
+        """Stop host-ui upkeep (as classic app-mode deactivates).
+
+        :meta private:
+        """
+        self._host_ui_active = False
+        self._host_ui_watch_timer = None
+        if self._host_ui is not None:
+            self._host_ui.stop()
+
+    def preload_host_ui(self) -> None:
+        """Load host-ui's code in the background ahead of need.
+
+        Safe to call any number of times; does nothing once loaded.
+
+        :meta private:
+        """
+        if self._host_ui_bg_load_started or _HOST_UI_MODULE in sys.modules:
+            return
+        self._host_ui_bg_load_started = True
+        babase.app.threadpool.submit_no_wait(self._load_host_ui_bg)
+
+    def _watch_for_host_ui_need(self) -> None:
+        """Watch (while we have no host-ui) for signs it's needed."""
+        if self._host_ui is not None:
+            self._host_ui_watch_timer = None
+            return
+        connected_to_host = bascenev1.get_connection_to_host_info_2()
+        has_clients = any(
+            e['client_id'] != -1 for e in bascenev1.get_game_roster()
+        )
+        if connected_to_host is None and not has_clients:
+            return
+
+        # Load it off-thread, then create it so it can start keeping
+        # clients (or our view of our host) up to date.
+        self._host_ui_watch_timer = None
+        self._host_ui_create_when_loaded = True
+        if _HOST_UI_MODULE in sys.modules:
+            self._on_host_ui_loaded()
+        else:
+            self.preload_host_ui()
+
+    def _load_host_ui_bg(self) -> None:
+        import importlib
+
+        try:
+            importlib.import_module(_HOST_UI_MODULE)
+        except Exception:
+            logging.exception('Error preloading host-ui.')
+        babase.pushcall(self._on_host_ui_loaded, from_other_thread=True)
+
+    def _on_host_ui_loaded(self) -> None:
+        if self._host_ui_create_when_loaded and self._host_ui is None:
+            _ = self.host_ui  # (Creates it.)
+
+    async def _get_host_ui_async(self) -> HostUISubsystem:
+        """Get host-ui, loading its code off-thread if need be."""
+        if self._host_ui is None and _HOST_UI_MODULE not in sys.modules:
+            import asyncio
+            import importlib
+
+            await asyncio.get_running_loop().run_in_executor(
+                None, importlib.import_module, _HOST_UI_MODULE
+            )
+        return self.host_ui
+
     def getcampaign(self, name: str) -> bascenev1.Campaign:
         """Return a campaign by name."""
         return self.campaigns[name]
 
-    def get_next_tip(self) -> str:
+    def get_next_tip(self) -> babase.LangStr:
         """Returns the next tip to be displayed."""
         if not self.tips:
             for tip in get_all_tips():
@@ -705,8 +894,15 @@ class ClassicAppSubsystem(babase.AppSubsystem):
         player_count: int = 8,
         round_duration: int = 30,
         attract_mode: bool = False,
+        randomize: bool = True,
+        churn: bool = True,
     ) -> None:
-        """Run a stress test."""
+        """Run a stress test.
+
+        With ``randomize`` False the playlist plays in listed order;
+        with ``churn`` False all fake players join at once and stay
+        (both for repeatable performance A/B measurements).
+        """
         from baclassic._benchmark import run_stress_test
 
         run_stress_test(
@@ -715,6 +911,8 @@ class ClassicAppSubsystem(babase.AppSubsystem):
             player_count=player_count,
             round_duration=round_duration,
             attract_mode=attract_mode,
+            randomize=randomize,
+            churn=churn,
         )
 
     def get_input_device_mapped_value(
@@ -794,6 +992,22 @@ class ClassicAppSubsystem(babase.AppSubsystem):
         """:meta private:"""
         return bascenev1.get_game_port()
 
+    def protocol_version(self) -> int:
+        """:meta private:"""
+        return bascenev1.protocol_version()
+
+    def play_cheer_sound(self) -> None:
+        """Play the cheer sound from any context (or none).
+
+        Called from app-timer callbacks with no context set (v1
+        server screen messages), so this uses the context-free
+        bauiv1 sound wrapper; the bascenev1 one demands a scene-v1
+        context and raises a ContextError there.
+
+        :meta private:
+        """
+        uiclassicassets.audio.cheer.get().play()
+
     def v2_upgrade_window(self, login_name: str, code: str) -> None:
         """:meta private:"""
 
@@ -871,9 +1085,11 @@ class ClassicAppSubsystem(babase.AppSubsystem):
         # selected_profile: str | None = None,
     ) -> None:
         """Pop up a browser window from within a game."""
-        import bacommon.docui.v1 as dui1
+        import bacommon.docui.v2 as dui2
+        import bacommon.docui.routes.classicstore as sroutes
 
         # from bauiv1lib.profile.browser import ProfileBrowserWindow
+        from bauiv1lib.docui import WindowOptions
         from bauiv1lib.inventory import InventoryUIController
 
         main_window = babase.app.ui_v1.get_main_window()
@@ -886,10 +1102,13 @@ class ClassicAppSubsystem(babase.AppSubsystem):
 
         babase.app.ui_v1.set_main_window(
             InventoryUIController(player_profiles_only=True).create_window(
-                dui1.Request('/'),
+                sroutes.Root(),
                 uiopenstateid='classicinventory',
                 transition=transition,
                 origin_widget=origin_widget,
+                # Just the one row of profiles; a full-size window
+                # would be mostly empty.
+                options=WindowOptions(layout=dui2.WindowLayout.WIDER),
             ),
             is_top_level=True,
             back_state=None,
@@ -900,12 +1119,10 @@ class ClassicAppSubsystem(babase.AppSubsystem):
     def preload_map_preview_media(self) -> None:
         """Preload media needed for map preview UIs."""
         try:
-            bauiv1.getmesh('level_select_button_opaque')
-            bauiv1.getmesh('level_select_button_transparent')
+            _ = uicatalogassets.meshes.level_select_button_opaque.get()
+            _ = uicatalogassets.meshes.level_select_button_transparent.get()
             for maptype in list(self.maps.values()):
-                map_tex_name = maptype.get_preview_texture_name()
-                if map_tex_name is not None:
-                    bauiv1.gettexture(map_tex_name)
+                _ = maptype.get_preview_texture()
         except Exception:
             logging.exception('Error preloading map preview media.')
 
@@ -919,7 +1136,7 @@ class ClassicAppSubsystem(babase.AppSubsystem):
         # Play explicit swish sound so it occurs due to keypresses/etc.
         # This means we have to disable it for any button or else we get
         # double.
-        bauiv1.getsound('swish').play()
+        bauiv1.play_swish()
 
         # If it exists, dismiss it; otherwise make a new one.
         party_window = (
@@ -941,7 +1158,7 @@ class ClassicAppSubsystem(babase.AppSubsystem):
             # need to make sure to disable swish sounds for any buttons
             # that lead us here.
             if babase.app.env.gui:
-                bauiv1.getsound('swish').play()
+                bauiv1.play_swish()
 
             # Pause gameplay.
             self.pause()
@@ -965,6 +1182,12 @@ class ClassicAppSubsystem(babase.AppSubsystem):
         mainwindow = ui.get_main_window()
         if mainwindow is not None:
             self.saved_ui_state = ui.save_main_window_state(mainwindow)
+
+            # Whatever this state keeps 'open' (settings when we left
+            # from somewhere inside it, say) isn't showing while we're
+            # away; don't have toolbar buttons lit for it meanwhile.
+            # (invoke_main_menu_ui() wakes them when restoring.)
+            self.saved_ui_state.set_ui_open_states_dormant(True)
         else:
             self.saved_ui_state = None
 
@@ -1003,6 +1226,8 @@ class ClassicAppSubsystem(babase.AppSubsystem):
                 else:
                     # If there's a saved ui state, restore that.
                     if self.saved_ui_state is not None:
+                        # (See save_ui_state().)
+                        self.saved_ui_state.set_ui_open_states_dormant(False)
                         app.ui_v1.restore_main_window_state(self.saved_ui_state)
                         # Kill the state now that we're back; we'll
                         # generate a new one when we leave. This keeps
@@ -1023,56 +1248,27 @@ class ClassicAppSubsystem(babase.AppSubsystem):
 
     @staticmethod
     def run_bs_client_effects(
-        effects: list[clfx.Effect], delay: float = 0.0
+        effects: list[clfx.Effect],
+        delay: float = 0.0,
+        targets: EffectTargets | None = None,
     ) -> None:
         """Run client effects sent from the master server.
 
-        :meta private:
-        """
-        from baclassic._clienteffect import run_bs_client_effects
-
-        run_bs_client_effects(effects, delay=delay)
-
-    @staticmethod
-    def basic_client_ui_button_label_str(
-        label: bcdlg.ButtonLabel,
-    ) -> babase.Lstr:
-        """Given a client-ui label, return an Lstr.
+        ``targets`` are things the effects may animate (a doc-ui
+        window's page, say).
 
         :meta private:
         """
-        import bacommon.clouddialog.basic as bcdlg
+        from baclassic._clienteffect import (
+            run_bs_client_effects,
+            ClientEffectContext,
+        )
 
-        cls = bcdlg.ButtonLabel
-        if label is cls.UNKNOWN:
-            # Server should not be sending us unknown stuff; make noise
-            # if they do.
-            logging.error(
-                'Got BasicCloudDialog.ButtonLabel.UNKNOWN; should not happen.'
-            )
-            return babase.Lstr(value='<error>')
-
-        rsrc: str | None = None
-        if label is cls.OK:
-            rsrc = 'okText'
-        elif label is cls.APPLY:
-            rsrc = 'applyText'
-        elif label is cls.CANCEL:
-            rsrc = 'cancelText'
-        elif label is cls.ACCEPT:
-            rsrc = 'gatherWindow.partyInviteAcceptText'
-        elif label is cls.DECLINE:
-            rsrc = 'gatherWindow.partyInviteDeclineText'
-        elif label is cls.IGNORE:
-            rsrc = 'gatherWindow.partyInviteIgnoreText'
-        elif label is cls.CLAIM:
-            rsrc = 'claimText'
-        elif label is cls.DISCARD:
-            rsrc = 'discardText'
-        else:
-            assert_never(label)
-
-        return babase.Lstr(resource=rsrc)
+        run_bs_client_effects(
+            effects,
+            delay=delay,
+            context=(None if targets is None else ClientEffectContext(targets)),
+        )
 
     def required_purchases_for_game(self, game: str) -> list[str]:
         """Return which purchase (if any) is required for a game."""
