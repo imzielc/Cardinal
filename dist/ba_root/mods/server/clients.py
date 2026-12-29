@@ -10,6 +10,18 @@ import bascenev1
 from . import utils
 from .enums import Authority
 
+_address_signatures: dict[str, str] = {}
+
+
+def set_address_signature(account_id: str, address_signature: str) -> None:
+    """cache a client's v2 address signature by account id."""
+    _address_signatures[str(account_id)] = address_signature
+
+
+def get_address_signature(account_id: str) -> str:
+    """return the cached v2 address signature for an account id."""
+    return _address_signatures.get(str(account_id), "")
+
 
 class Client:
     """Client object."""
@@ -83,8 +95,8 @@ class Client:
 
     @property
     def address(self) -> str:
-        """returns the client's ip-address"""
-        return _bascenev1.get_client_ip(self.client_id)
+        """returns the client's v2 address signature"""
+        return get_address_signature(self.account_id)
 
     @property
     def public_uuid(self) -> str:
@@ -205,7 +217,9 @@ class Players:
 def all_clients() -> list[Client]:
     """returns a list of Client object."""
     clients = []
-    for client in bascenev1.get_game_roster()[1:]:
+    for client in bascenev1.get_game_roster():
+        if client["client_id"] == -1:
+            continue
         client_id = client["client_id"]
         account_id = client["account_id"]
         display_string = client["display_string"]

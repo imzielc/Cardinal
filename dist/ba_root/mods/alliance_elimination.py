@@ -449,7 +449,7 @@ class AllianceEliminationGame(bs.TeamGameActivity[Player, Team]):
 
             player.lives -= 1
             if player.lives < 0:
-                babase.print_error(
+                print(
                     "Got lives < 0 in Alliance Elimination; this shouldn't happen.")
                 player.lives = 0
 

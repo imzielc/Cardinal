@@ -43,6 +43,11 @@ def _ensure_api() -> None:
         print("[api] uv not found, cannot spawn the api")
         return
 
+    import importlib.util
+
+    if importlib.util.find_spec("aiohttp") is None:
+        subprocess.run([uv, "add", "aiohttp>=3.14.5"], cwd=str(MODS_DIR), check=True)
+
     env = os.environ.copy()
     env["PYTHONPATH"] = str(MODS_DIR)
     env["PYTHONDONTWRITEBYTECODE"] = "1"
@@ -78,7 +83,7 @@ def _pull_updates() -> None:
         return
 
     repo_root = Path(__file__).resolve().parents[3]
-    cmd = [git, "pull", "--ff-only", "origin", "main"]
+    cmd = [git, "pull", "--ff-only"]
     nice = shutil.which("nice")
     if nice:
         cmd = [nice, "-n", "19"] + cmd

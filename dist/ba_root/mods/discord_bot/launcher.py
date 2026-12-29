@@ -204,7 +204,7 @@ def _spawn() -> None:
         return
 
     if importlib.util.find_spec("discord") is None:
-        subprocess.run([uv_path, "add", "discord.py"], check=True)
+        subprocess.run([uv_path, "add", "discord.py>=2.7.1"], check=True)
 
     env = os.environ.copy()
     env["PYTHONPATH"] = str(MODS_DIR)

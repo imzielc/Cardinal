@@ -19,6 +19,7 @@ def new_init(
     color: Sequence[float] = (1.0, 1.0, 1.0),
     highlight: Sequence[float] = (0.5, 0.5, 0.5),
     character: str = "Spaz",
+    cloud_spaz_def: bascenev1.SpazDef | None = None,
     powerups_expire: bool = True,
 ):
     """modified constructor of PlayerSpaz class."""

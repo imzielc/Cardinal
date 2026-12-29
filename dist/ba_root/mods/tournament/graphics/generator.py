@@ -18,7 +18,7 @@ except ImportError:
     import shutil
     uv = shutil.which("uv")
     # quietly install it.
-    subprocess.run([uv, "add", "pillow"], check=True)
+    subprocess.run([uv, "add", "Pillow>=13.0.0"], check=True)
     from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
 
 # Pillow changed the resampling attribute name at 9.1, keep both working.

@@ -12,29 +12,46 @@ party_name = "Cardinals"
 # address.
 party_is_public = false
 
+# If set, clients must provide this password before joining your
+# party.
+#password = "changeme"
+
 # If true, the master-server will provide your server with verified
 # account info for all connecting clients. Generally this should
 # always be enabled unless you are hosting on a LAN with no internet
-# connection. Note that if protocol_version is set to 36 or newer,
-# client authentication uses V2 account info (V2 account ids look
-# like a-XXX while V1 ids look like pb-XXX). This is highly
-# recommended as it does not suffer from spoofing vulnerabilities
-# that V1 ids do. You can use the following url to convert V1 ids to
-# V2 if you have an existing database of account ids for your
-# server: https://legacy.ballistica.net/v2id/YOURV1IDHERE
+# connection. This uses V2 account info (V2 account ids look like
+# a-XXX while V1 ids look like pb-XXX). You can use the following
+# url to convert V1 ids to V2 if you have an existing database of
+# account ids for your server:
+# https://legacy.ballistica.net/v2id/YOURV1IDHERE
 #authenticate_clients = true
 
-# Account IDs of server admins. Server admins are not kickable
-# through the default kick vote system and they are able to kick
-# players without a vote. If protocol_version is set to 36 or newer
-# this will use V2 account ids (a-XXX); otherwise it will use V1 ids
-# (pb-XXX). To get your V2 account id, poke the 'manage account'
-# button in the account window in-game. To get your V1 account id,
-# enter 'getaccountid' in Settings->Advanced->Send Info
+# V2 account IDs (a-XXX) of server admins. Server admins are not
+# kickable through the default kick vote system and they are able to
+# kick players without a vote. To get your V2 account id, poke the
+# 'manage account' button in the account window in-game.
 #admins = ["a-YOUR-ID-HERE", "a-ANOTHER-ID-HERE"]
 
 # Whether the default kick-voting system is enabled.
 #enable_default_kick_voting = true
+
+# Whether clients may save this server to their favorites. Turn this
+# off if your server's address or port don't stay the same (for
+# instance if it gets relaunched somewhere new each time), since a
+# saved entry would stop working.
+#allow_favorites = true
+
+# If true, disables the punch-grab protection added in 1.8.0,
+# restoring the classic behavior where punches landed shortly
+# before or after grabs deal damage to other players (the
+# 'punch-grab' technique).
+allow_punch_grab = true
+
+# BombSquad 1.8 makes spaz simulations more efficient but breaks the
+# old bomb-jump trick. If you miss bomb jump you can turn this on;
+# just note that your server bandwidth will double or triple because
+# of it.
+legacy_spaz_physics = true
 
 # To be included in the public server list, your server MUST be
 # accessible via an ipv4 address. By default, the master server will
@@ -60,11 +77,12 @@ party_is_public = false
 # LAN browser tab.
 port = 43210
 
-# Max devices in the party. Note that this does *NOT* mean max
-# players. Any device in the party can have more than one player on
-# it if they have multiple controllers. Also, this number currently
-# includes the server so generally make it 1 bigger than you need.
-max_party_size = 15
+# Max client devices in the party. Note that this does *NOT* mean
+# max players. Any device in the party can have more than one player
+# on it if they have multiple controllers. The server itself doesn't
+# count (before build 23081 it did, so older configs may list one
+# more than they need).
+max_party_size = 14
 
 # Max players that can join a session. If present this will override
 # the session's preferred max_players. if a value below 0 is given
@@ -158,21 +176,16 @@ teams_series_length = 15
 team_names = ["Automatic", "Manual"]
 
 # Team colors (teams mode only).
-# team_colors = [[192, 192, 192], [0, 0, 0]]
+#team_colors = [[0.1, 0.25, 1.0], [1.0, 0.25, 0.2]]
 
 # Whether to enable the queue where players can line up before
 # entering your server. Disabling this can be used as a workaround
 # to deal with queue spamming attacks.
 #enable_queue = true
 
-# Protocol version we host with. Currently the default is 33 which
-# still allows older 1.4 game clients to connect. Explicitly setting
-# to 35 no longer allows those clients but adds/fixes a few things
-# such as making camera shake properly work in net games. Protocol
-# 36 enables V2 account ids (a-XXX) for client authentication, which
-# does not suffer from spoofing vulnerabilities that V1 account ids
-# (pb-XXX) did.
-protocol_version = 36
+# Protocol version we host with. Some features may require setting this
+# to a newer version, but that in turn can exclude older game clients.
+#protocol_version = 57
 
 # How many seconds individual players from a given account must wait
 # before rejoining the game. This can help suppress exploits

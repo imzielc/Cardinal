@@ -1,7 +1,10 @@
 from datetime import datetime
-import bascenev1
 
-from server.clients import Client, fetch_client
+import babase
+import bascenev1
+from baclassic._appsubsystem import ClassicAppSubsystem
+
+from server.clients import Client, set_address_signature
 from server.storage import MODS_DIR
 from tournament import seasons
 
@@ -40,10 +43,25 @@ def on_player_leave(self, player: bascenev1.SessionPlayer) -> None:
             tracker.on_player_leave(identifier)
 
 
-@patch_method(bascenev1._hooks, "on_client_joined")
-def on_client_joined(client_id: int) -> None:
-    client = fetch_client(client_id)
-    if client is None:
+def _install_v2_auth_handler() -> None:
+    classic = babase.app.classic
+    if classic is None:
         return
-    message = f"{client.name} Joined the server (Addr: {client.address}, uuid: {client.public_uuid})"
-    log(message)
+    prev_handler = classic.v2_auth_handler
+
+    async def v2_auth_handler(
+        request: ClassicAppSubsystem.V2AuthRequest,
+    ) -> ClassicAppSubsystem.V2AuthResponse:
+        response = await prev_handler(request)
+        if response.allow:
+            set_address_signature(request.account_id, request.address_signature)
+            log(
+                f"{request.account_tag} ({request.account_id}) "
+                f"authenticated (addr_sig: {request.address_signature})"
+            )
+        return response
+
+    classic.v2_auth_handler = v2_auth_handler
+
+
+_install_v2_auth_handler()

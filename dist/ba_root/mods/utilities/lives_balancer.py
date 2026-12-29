@@ -13,6 +13,7 @@ def balance_lives(self: EliminationGame, player: Player):
         if was_dead and not self._solo_mode:
             self.spawn_player(teammate)
             if teammate.icons:
-                teammate.icons[0].node.color = (1, 1, 1)
+                if teammate.icons[0].node.getnodetype() == "image":
+                    teammate.icons[0].node.color = (1, 1, 1)
                 teammate.icons[0]._name_text.opacity = 1.0
     self._update_icons()

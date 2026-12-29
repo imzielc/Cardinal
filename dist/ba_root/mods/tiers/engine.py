@@ -190,10 +190,10 @@ def process_round(stats: bascenev1.Stats, score_activity) -> None:
         return
 
     client_ids: dict[str, int] = {}
-    for entry in bascenev1.get_game_roster()[1:]:
+    for entry in bascenev1.get_game_roster():
         aid = entry.get("account_id")
         cid = entry.get("client_id")
-        if aid and cid is not None:
+        if aid and cid is not None and int(cid) != -1:
             client_ids[str(aid)] = int(cid)
 
     # copy snapshot from game thread

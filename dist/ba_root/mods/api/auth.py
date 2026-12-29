@@ -67,7 +67,7 @@ def _load_jwt():
         from server.storage import MODS_DIR
 
         subprocess.run(
-            ["uv", "add", "pyjwt"],
+            ["uv", "add", "pyjwt>=2.15.1"],
             check=True,
             cwd=str(MODS_DIR),
             stdout=subprocess.DEVNULL,

@@ -22,7 +22,9 @@ def list(client: Client):
             string += heads.format(
                 player.getname(True, True), player.inputdevice.client_id, index
             )
-    for i in bascenev1.get_game_roster()[1:]:
+    for i in bascenev1.get_game_roster():
+        if i["client_id"] == -1:
+            continue
         if i["client_id"] not in listed:
             string += heads.format(i["display_string"], i["client_id"], "<in lobby>")
     client.success(string)
@@ -181,25 +183,23 @@ def character(client: Client, args: list[str]):
                 return
             # set in player spaz node for instant change.
             with bascenev1.get_foreground_host_activity().context:
+                from bascenev1._assetref import qualified_ref
+                from bascenev1lib.actor import spazappearance
+                from bascenev1lib.actor.spazfactory import SpazFactory
+
                 appearances = bascenev1.app.classic.spaz_appearances
                 appearance = appearances[new_character]
                 node = actor.node
-                node.color_texture = bascenev1.gettexture(appearance.color_texture)
-                node.color_mask_texture = bascenev1.gettexture(appearance.color_mask_texture)
-                node.head_mesh = bascenev1.getmesh(appearance.head_mesh)
-                node.torso_mesh = bascenev1.getmesh(appearance.torso_mesh)
-                node.pelvis_mesh = bascenev1.getmesh(appearance.pelvis_mesh)
-                node.upper_arm_mesh = bascenev1.getmesh(appearance.upper_arm_mesh)
-                node.forearm_mesh = bascenev1.getmesh(appearance.forearm_mesh)
-                node.hand_mesh = bascenev1.getmesh(appearance.hand_mesh)
-                node.upper_leg_mesh = bascenev1.getmesh(appearance.upper_leg_mesh)
-                node.lower_leg_mesh = bascenev1.getmesh(appearance.lower_leg_mesh)
-                node.toes_mesh = bascenev1.getmesh(appearance.toes_mesh)
-                node.style = appearance.style
+                for attr, val in SpazFactory.get().get_look_attrs(new_character).items():
+                    setattr(node, attr, val)
 
-                player.set_icon_info(appearance.icon_texture, appearance.icon_mask_texture, player.color, player.highlight)
+                icon_tex = qualified_ref(spazappearance.texture_spec(appearance.icon_texture))
+                icon_mask = qualified_ref(spazappearance.texture_spec(appearance.icon_mask_texture))
+                player.set_icon_info(icon_tex, icon_mask, player.color, player.highlight)
                 if hasattr(player.activityplayer, "icons") and player.activityplayer.icons:
-                    player.activityplayer.icons[0].node.texture = bascenev1.gettexture(appearance.icon_texture) 
-                    player.activityplayer.icons[0].node.tint_texture = bascenev1.gettexture(appearance.icon_mask_texture)
+                    icon_node = player.activityplayer.icons[0].node
+                    if icon_node.getnodetype() == "image":
+                        icon_node.texture = spazappearance.scene_texture(appearance.icon_texture)
+                        icon_node.tint_texture = spazappearance.scene_texture(appearance.icon_mask_texture)
                 client.success(f"Changed character to {new_character}")
                 break

@@ -415,7 +415,7 @@ class LasorTracerGame(bs.TeamGameActivity[Player, Team]):
 
             player.lives -= 1
             if player.lives < 0:
-                babase.print_error(
+                print(
                     "Got lives < 0 in Elim; this shouldn't happen. solo:" +
                     str(self._solo_mode))
                 player.lives = 0

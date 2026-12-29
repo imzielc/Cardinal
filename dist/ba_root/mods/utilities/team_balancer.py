@@ -9,8 +9,12 @@ from tiers.storage import tier_storage, tiers_enabled
 
 
 def _team_name(team) -> str:
-    """returns a readable team name, for both Lstr and plain str names."""
+    """returns a readable team name, for LangStr, Lstr, and plain str names."""
     name = team.name
+    if isinstance(name, str):
+        return name
+    if hasattr(name, "evaluate"):
+        return name.evaluate()
     if hasattr(name, "as_json"):
         try:
             return json.loads(name.as_json())["t"][1]
@@ -37,7 +41,14 @@ def _move(source, target, player=None, announce: bool = True) -> None:
     else:
         source.players.remove(player)
     target.players.append(player)
-    player.setdata(target, player.character, target.color, player.highlight)
+    player.setdata(
+        target,
+        player.character,
+        target.color,
+        player.highlight,
+        cloud_icon_json=player.get_icon_depiction_json(),
+        name_depiction_json=player.get_name_depiction_json(),
+    )
     icon_info = player.get_icon_info()
     player.set_icon_info(
         icon_info["texture"],
