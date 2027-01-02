@@ -9,9 +9,12 @@ import sys
 import time
 import json
 import signal
+import tarfile
+import tempfile
 import tomllib
 import logging
 import subprocess
+import urllib.request
 from pathlib import Path
 from threading import Lock, Thread, current_thread
 from typing import TYPE_CHECKING
@@ -24,6 +27,7 @@ sys.path += [
     str(Path(Path(__file__).parent, 'dist', 'ba_data', 'python-site-packages')),
 ]
 
+from baenv import TARGET_BALLISTICA_VERSION
 from bacommon.servermanager import ServerConfig, StartServerModeCommand
 from efro.dataclassio import dataclass_from_dict, dataclass_validate
 from efro.error import CleanError
@@ -135,7 +139,88 @@ if py_lib_dir:
 
 def is_aarch() -> bool:
     """Return whether we're running on an aarch64 platform."""
+    if os.name == 'nt':
+        return False
     return os.uname().machine.lower() in ('aarch64', 'arm64')
+
+
+def get_headless_url() -> tuple[str, str]:
+    """Return (arch, release tarball URL) for the current Linux machine."""
+    arch = 'arm64' if is_aarch() else 'x86_64'
+    url = (
+        'https://github.com/imzielc/CardinalHeadless/releases/download/'
+        f'v{TARGET_BALLISTICA_VERSION}/headless-linux-{arch}.tar.gz'
+    )
+    return arch, url
+
+
+def ensure_headless_binary(force: bool = False) -> None:
+    """Download dist/bombsquad_headless from CardinalHeadless releases if missing."""
+    if os.name == 'nt':
+        return
+    dist_dir = Path(__file__).resolve().parent / 'dist'
+    binary_path = dist_dir / 'bombsquad_headless'
+    if not force and binary_path.exists():
+        return
+
+    arch, url = get_headless_url()
+    print(
+        f'{Clr.CYN}Downloading bombsquad_headless v{TARGET_BALLISTICA_VERSION}'
+        f' ({arch}) from {url}...{Clr.RST}',
+        flush=True,
+    )
+    dist_dir.mkdir(parents=True, exist_ok=True)
+    tmp_tar = None
+    tmp_bin = None
+    try:
+        fd, tmp_tar = tempfile.mkstemp(
+            prefix='headless_', suffix='.tar.gz', dir=dist_dir
+        )
+        os.close(fd)
+        urllib.request.urlretrieve(url, tmp_tar)
+
+        with tarfile.open(tmp_tar, 'r:gz') as tf:
+            member = next(
+                (
+                    m
+                    for m in tf.getmembers()
+                    if m.isfile() and os.path.basename(m.name) == 'bombsquad_headless'
+                ),
+                None,
+            )
+            if member is None:
+                raise CleanError(
+                    f"Archive from '{url}' does not contain 'bombsquad_headless'."
+                )
+            extracted = tf.extractfile(member)
+            if extracted is None:
+                raise CleanError(
+                    f"Failed to read 'bombsquad_headless' from '{url}'."
+                )
+            bfd, tmp_bin = tempfile.mkstemp(
+                prefix='bombsquad_headless_', dir=dist_dir
+            )
+            with os.fdopen(bfd, 'wb') as out:
+                while chunk := extracted.read(65536):
+                    out.write(chunk)
+
+        os.chmod(tmp_bin, 0o755)
+        os.replace(tmp_bin, binary_path)
+        tmp_bin = None
+        print(
+            f'{Clr.CYN}Installed {binary_path}.{Clr.RST}',
+            flush=True,
+        )
+    except CleanError:
+        raise
+    except Exception as exc:
+        raise CleanError(
+            f'Failed to download bombsquad_headless from {url}: {exc}'
+        ) from exc
+    finally:
+        for path in (tmp_tar, tmp_bin):
+            if path and os.path.exists(path):
+                os.unlink(path)
 
 
 class ServerManagerApp:
@@ -154,6 +239,7 @@ class ServerManagerApp:
         self._config = ServerConfig()
         self._ba_root_path = os.path.abspath('dist/ba_root')
         self._initial_exec_code: str | None = None
+        self._force_update_headless = False
         self._interactive = sys.stdin.isatty()
         self._wrapper_shutdown_desired = False
         self._done = False
@@ -502,6 +588,9 @@ class ServerManagerApp:
                 # StartServerModeCommand has set up ServerController.
                 self._initial_exec_code = sys.argv[i + 1]
                 i += 2
+            elif arg == '--uh':
+                self._force_update_headless = True
+                i += 1
             else:
                 raise CleanError(f"Invalid arg: '{arg}'.")
 
@@ -576,6 +665,12 @@ class ServerManagerApp:
                 'By default, when auto-restart is enabled, the server binary'
                 ' will be automatically restarted if changes to the server'
                 ' config file are detected. This disables that behavior.'
+            )
+            + '\n'
+            f'{Clr.BLD}--uh{Clr.RST}\n'
+            + cls._par(
+                'Force re-downloading dist/bombsquad_headless from'
+                ' CardinalHeadless releases before launching.'
             )
         )
         print(out)
@@ -766,14 +861,15 @@ class ServerManagerApp:
         # cloud-console recognize us with this name.
         os.environ['BA_DEVICE_NAME'] = self._config.party_name
 
+        ensure_headless_binary(force=self._force_update_headless)
+        self._force_update_headless = False
+
         print(f'{Clr.CYN}Launching server subprocess...{Clr.RST}', flush=True)
         binary_name = (
             'BombSquadHeadless.exe'
             if os.name == 'nt'
             else './bombsquad_headless'
         )
-        if is_aarch():
-            binary_name = './bombsquad_headless_arm'
         assert self._ba_root_path is not None
         self._subprocess = None
 

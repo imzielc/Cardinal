@@ -6,3 +6,5 @@ opencode.jsonc
 __pycache__/
 *.pyc
 MIGRATION_1_8.md
+dist/bombsquad_headless
+dist/bombsquad_headless_arm
