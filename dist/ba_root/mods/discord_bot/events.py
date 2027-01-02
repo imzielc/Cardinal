@@ -1058,7 +1058,9 @@ async def on_deadline_noshow(bot: commands.Bot, payload: dict) -> None:
 
 
 async def on_team_created(bot: commands.Bot, payload: dict) -> None:
-    """creates a team thread when a team is registered via the web API."""
+    """creates a team thread and roles when a team is registered via the web API."""
+    from discord_bot.ui import create_team_role, create_team_thread, participant_role
+
     season_id = str(payload.get("season_id") or "")
     team_id = str(payload.get("team_id") or "")
     if not season_id or not team_id:
@@ -1067,27 +1069,39 @@ async def on_team_created(bot: commands.Bot, payload: dict) -> None:
     team = reg.get_team(team_id)
     if not team or team.thread_id:
         return
+    panel_channel_id, _ = seasons.get_panel()
     try:
-        channel_id = int(config.discord.get("brackets_channel_id", 0))
+        channel_id = int(panel_channel_id or config.discord.get("brackets_channel_id", 0))
     except (TypeError, ValueError):
         channel_id = 0
     if not channel_id:
         return
     try:
         channel = bot.get_channel(channel_id) or await bot.fetch_channel(channel_id)
-        thread = await channel.create_thread(
-            name=team_id[:95],
-            type=discord.ChannelType.private_thread,
-            invitable=False,
-            auto_archive_duration=1440,
-        )
+        guild = getattr(channel, "guild", None)
+        captain_id = int(team.captain) if str(team.captain).isdigit() else 0
+        captain = discord.Object(id=captain_id) if captain_id else None
+        member_ids = [int(m.discord_id) for m in team.members if str(m.discord_id).isdigit()]
+        invited = [discord.Object(id=mid) for mid in member_ids if mid != captain_id]
+
+        if guild and not team.role_id:
+            role_id = await create_team_role(guild, team_id, member_ids)
+            if role_id:
+                reg.set_role(team_id, role_id)
+            p_role = participant_role(guild, season_id)
+            if p_role:
+                for mid in member_ids:
+                    try:
+                        member = guild.get_member(mid) or await guild.fetch_member(mid)
+                        if member:
+                            await member.add_roles(p_role)
+                    except (discord.Forbidden, discord.HTTPException, discord.NotFound):
+                        pass
+
+        thread = await create_team_thread(channel, team_id, season_id, captain, invited)
+        if thread is None:
+            return
         reg.set_thread(team_id, thread.id)
-        for m in team.members:
-            if str(m.discord_id).isdigit():
-                try:
-                    await thread.add_user(discord.Object(id=int(m.discord_id)))
-                except Exception:
-                    pass
         if len(team.mains) > 1:
             msg = await thread.send(
                 view=TeamInvitationView(season_id=season_id, team_id=team_id),

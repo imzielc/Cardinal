@@ -35,16 +35,17 @@ class GeneralCommands(commands.Cog):
     @require(Authority.ADMIN)
     async def say(self, interaction: Interaction, message: str) -> None:
         """sends message in game chat"""
-        self.client.send_action(
+        await self.client.send_action(
             action="message", text=message, sender=interaction.user.display_name
         )
         await interaction.response.send_message("Done!", ephemeral=True)
 
     @app_commands.command(name="cmd")
     @app_commands.describe(command="The chat-command to execute")
+    @require(Authority.ADMIN)
     async def cmd(self, interaction: Interaction, command: str) -> None:
         """executes a chat command in game."""
-        self.client.send_action(
+        await self.client.send_action(
             action="command", command=command, account_id=interaction.user.id
         )
         await interaction.response.send_message("Done!", ephemeral=True)

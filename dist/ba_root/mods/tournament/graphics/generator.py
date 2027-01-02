@@ -149,12 +149,19 @@ def get_font(size, bold=False):
     return ImageFont.truetype(path, size)
 
 
+def clean_text(text: str) -> str:
+    """strips BombSquad private-use glyph icons so PIL fonts don't render tofu boxes."""
+    cleaned = "".join(ch for ch in str(text) if not ("\ue000" <= ch <= "\uf8ff")).strip()
+    return cleaned or str(text)
+
+
 def text_size(draw, text, font):
-    b = draw.textbbox((0, 0), text, font=font)
+    b = draw.textbbox((0, 0), clean_text(text), font=font)
     return b[2] - b[0], b[3] - b[1]
 
 
 def fit_font(draw, text, max_width, size, bold=True, minimum=8):
+    text = clean_text(text)
     while size > minimum:
         f = get_font(size, bold)
         if text_size(draw, text, f)[0] <= max_width:
@@ -164,6 +171,7 @@ def fit_font(draw, text, max_width, size, bold=True, minimum=8):
 
 
 def truncate_text(draw, text, max_width, font):
+    text = clean_text(text)
     if text_size(draw, text, font)[0] <= max_width:
         return text
     for i in range(len(text), 0, -1):
@@ -174,11 +182,13 @@ def truncate_text(draw, text, max_width, font):
 
 
 def center_text(draw, cx, cy, text, font, fill):
+    text = clean_text(text)
     tw, th = text_size(draw, text, font)
     draw.text((cx - tw / 2, cy - th / 2), text, font=font, fill=fill)
 
 
 def center_text_box(draw, box, text, font, fill):
+    text = clean_text(text)
     x1, y1, x2, y2 = box
     tw, th = text_size(draw, text, font)
     draw.text(
@@ -652,7 +662,7 @@ def generate_player_standings(
 
         ty = row_y + 12
         d.text((col_rank, ty), rank_str, font=row_font, fill=text_color)
-        d.text((col_name, ty), name, font=row_font, fill=text_color)
+        d.text((col_name, ty), clean_text(name), font=row_font, fill=text_color)
         d.text((col_score, ty), f"{score:,}", font=row_font, fill=WHITE)
         d.text((col_kills, ty), str(kills), font=row_font, fill=GREEN)
         d.text((col_deaths, ty), str(deaths), font=row_font, fill=RED)

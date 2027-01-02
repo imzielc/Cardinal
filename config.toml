@@ -185,7 +185,7 @@ team_names = ["Automatic", "Manual"]
 
 # Protocol version we host with. Some features may require setting this
 # to a newer version, but that in turn can exclude older game clients.
-#protocol_version = 57
+protocol_version = 36
 
 # How many seconds individual players from a given account must wait
 # before rejoining the game. This can help suppress exploits

@@ -819,7 +819,6 @@ class TournamentCommands(
 
         Waitlist(brackets.season_id).clear()
         if is_groupstage:
-            brackets.send_groupstage_brackets()
             guild = interaction.guild
             gs = brackets.read_gs()
             for group_name in gs.groups:
@@ -832,6 +831,7 @@ class TournamentCommands(
                 )
                 gs.groups[group_name].role_id = role.id
             brackets.commit_gs(gs)
+            brackets.send_groupstage_brackets()
         await interaction.followup.send(
             "The tournament has been started!", ephemeral=True
         )

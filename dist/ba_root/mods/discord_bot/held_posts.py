@@ -37,6 +37,10 @@ def is_owner(user_id: int) -> bool:
     )
 
 
+def is_staff(user_id: int) -> bool:
+    return is_owner(user_id) or roles.get_authority_level(user_id) >= Authority.ADMIN
+
+
 def staff_content(record: dict, status: str | None = None) -> str:
     """the text of the staff message. only the owners are tagged (the post's own role pings
     are inside a code block, they do not ping anyone here)."""
@@ -75,9 +79,9 @@ class HeldPostView(ui.View):
         self.post_id = post_id
 
     async def _resolve(self, interaction: Interaction, action) -> None:
-        if not is_owner(interaction.user.id):
+        if not is_staff(interaction.user.id):
             await interaction.response.send_message(
-                "Only the owners can do this.", ephemeral=True
+                "Only staff can do this.", ephemeral=True
             )
             return
         await interaction.response.defer()

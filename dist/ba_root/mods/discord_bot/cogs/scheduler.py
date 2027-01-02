@@ -94,7 +94,7 @@ class MaintenanceScheduler(commands.Cog):
             print(f"Discord: vote closing failed:\n{format_exc()}")
 
         try:
-            self._reap_panels(season_id)
+            await self._reap_panels(season_id)
         except Exception:
             print(f"Discord: panel reap failed:\n{format_exc()}")
 
@@ -158,20 +158,34 @@ class MaintenanceScheduler(commands.Cog):
                 {"season_id": season_id, "vote_id": closed.id, "outcome": closed.state},
             )
 
-    def _reap_panels(self, season_id: str) -> None:
-        """drops panels whose match is no longer in the season."""
+    async def _clear_panel_view(self, entry: dict) -> None:
+        channel_id = int(entry.get("channel_id") or 0)
+        message_id = int(entry.get("message_id") or 0)
+        if not channel_id or not message_id:
+            return
+        try:
+            channel = self.bot.get_channel(channel_id) or await self.bot.fetch_channel(channel_id)
+            message = await channel.fetch_message(message_id)
+            await message.edit(view=None)
+        except Exception:
+            pass
+
+    async def _reap_panels(self, season_id: str) -> None:
+        """drops panels whose match is no longer in the season and clears stale buttons."""
         try:
             brackets = Brackets(season_id=season_id)
             live = set(brackets.list_matches().keys())
         except Exception:
             return
 
-        for match_key, _entry in list(ready_panels.items(season_id)):
+        for match_key, entry in list(ready_panels.items(season_id)):
             if match_key not in live:
+                await self._clear_panel_view(entry)
                 ready_panels.remove(season_id, match_key)
 
-        for match_key, team, _entry in list(bench_panels.items(season_id)):
+        for match_key, team, entry in list(bench_panels.items(season_id)):
             if match_key not in live:
+                await self._clear_panel_view(entry)
                 bench_panels.remove(season_id, match_key, team)
 
     @tick.before_loop

@@ -46,6 +46,7 @@ class DiscordBot(commands.Bot):
         )
         self._events: EventReceiver | None = None
         self._reconciled = False
+        self._commands_synced = False
 
     async def setup_hook(self) -> None:
         self._restore_invitations()
@@ -122,10 +123,12 @@ class DiscordBot(commands.Bot):
         await self.change_presence(
             activity=Activity(type=ActivityType.listening, name="Zzzzzz....")
         )
-        for guild in self.guilds:
-            self.tree.clear_commands(guild=guild)
-            self.tree.copy_global_to(guild=guild)
-            await self.tree.sync(guild=guild)
+        if not self._commands_synced:
+            self._commands_synced = True
+            for guild in self.guilds:
+                self.tree.clear_commands(guild=guild)
+                self.tree.copy_global_to(guild=guild)
+                await self.tree.sync(guild=guild)
 
         # the game announces a round once; recover threads it sent before we were up.
         if not self._reconciled:

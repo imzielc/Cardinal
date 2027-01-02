@@ -1034,9 +1034,9 @@ class ReadyPanelView(ui.View):
         self.add_item(start)
 
     async def interaction_check(self, interaction: Interaction) -> bool:
-        from discord_bot.held_posts import is_owner
+        from discord_bot.held_posts import is_staff
 
-        if not is_owner(interaction.user.id):
+        if not is_staff(interaction.user.id):
             await interaction.response.send_message(
                 "Only staff can start matches.", ephemeral=True
             )
