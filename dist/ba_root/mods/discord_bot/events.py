@@ -1339,6 +1339,56 @@ async def on_tier_update(bot: commands.Bot, payload: dict) -> None:
         pass
 
 
+async def on_publish_post(bot: commands.Bot, payload: dict) -> None:
+    """Publishes or edits a bot-native tournament post/image from event_outbox."""
+    from pathlib import Path
+    from discord_bot.publisher import publish_message
+
+    season_id = str(payload.get("season_id") or "0")
+    kind = str(payload.get("kind") or "dashboard")
+    key = str(payload.get("key") or "")
+    channel_id = int(payload.get("channel_id") or 0)
+    content = payload.get("content")
+    filename = payload.get("filename")
+    image_path = payload.get("image_path")
+    if not key or not channel_id:
+        return
+
+    image_bytes = None
+    p = Path(image_path) if image_path else None
+    if p and p.exists():
+        image_bytes = p.read_bytes()
+    try:
+        await publish_message(
+            bot,
+            season_id,
+            kind,
+            key,
+            channel_id,
+            content=content,
+            filename=filename,
+            image=image_bytes,
+        )
+    finally:
+        if p and p.exists():
+            try:
+                p.unlink()
+            except OSError:
+                pass
+
+
+async def on_delete_post(bot: commands.Bot, payload: dict) -> None:
+    """Deletes a tracked bot-native tournament post."""
+    from discord_bot.publisher import delete_message
+
+    season_id = str(payload.get("season_id") or "0")
+    kind = str(payload.get("kind") or "dashboard")
+    key = str(payload.get("key") or "")
+    if not key:
+        return
+    await delete_message(bot, season_id, kind, key)
+
+
 HANDLERS = {
     "team_verified": on_team_verified,
     "team_created": on_team_created,
@@ -1347,6 +1397,8 @@ HANDLERS = {
     "member_kicked": on_member_kicked,
     "uuid_flagged": on_uuid_flagged,
     "tier_update": on_tier_update,
+    "publish_post": on_publish_post,
+    "delete_post": on_delete_post,
     "round_started": _locked_round_started,
     "match_ended": on_match_ended,
     "tournament_completed": on_tournament_completed,
