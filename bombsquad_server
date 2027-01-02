@@ -179,23 +179,24 @@ def ensure_headless_binary(force: bool = False) -> None:
         os.close(fd)
         urllib.request.urlretrieve(url, tmp_tar)
 
+        expected_names = (f'bombsquad_headless_{arch}', 'bombsquad_headless')
         with tarfile.open(tmp_tar, 'r:gz') as tf:
             member = next(
                 (
                     m
                     for m in tf.getmembers()
-                    if m.isfile() and os.path.basename(m.name) == 'bombsquad_headless'
+                    if m.isfile() and os.path.basename(m.name) in expected_names
                 ),
                 None,
             )
             if member is None:
                 raise CleanError(
-                    f"Archive from '{url}' does not contain 'bombsquad_headless'."
+                    f"Archive from '{url}' does not contain '{expected_names[0]}'."
                 )
             extracted = tf.extractfile(member)
             if extracted is None:
                 raise CleanError(
-                    f"Failed to read 'bombsquad_headless' from '{url}'."
+                    f"Failed to read '{member.name}' from '{url}'."
                 )
             bfd, tmp_bin = tempfile.mkstemp(
                 prefix='bombsquad_headless_', dir=dist_dir
