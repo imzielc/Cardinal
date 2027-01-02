@@ -270,14 +270,20 @@ class CardinalHostUIHandler(baclassic.HostUIHandler):
         )
 
 
+_install_timer: babase.AppTimer | None = None
+
+
 def _install_buttons() -> None:
+    global _install_timer
     classic = babase.app.classic
     if classic is None or not tiers_enabled():
+        _install_timer = None
         return
     host_ui = classic.host_ui
     try:
         buttons = host_ui.get_buttons()
         if any(getattr(b, "label", None) == "Leaderboard" for b in buttons):
+            _install_timer = None
             return
         host_ui.set_buttons(
             buttons
@@ -288,21 +294,23 @@ def _install_buttons() -> None:
                 )
             ]
         )
+        _install_timer = None
     except Exception as exc:
-        print(f"[host_ui] failed to install Leaderboard button: {exc}")
+        print(f"[host_ui] failed to install Leaderboard button (will retry): {exc}")
 
 
 def _install() -> None:
+    global _install_timer
     classic = babase.app.classic
     if classic is None:
         return
     host_ui = classic.host_ui
     host_ui.stats_page = CardinalStatsPage()
     host_ui.handler = CardinalHostUIHandler()
-    # Defer adding the button until default language strings are available.
+    # Keep a strong ref to AppTimer so Ballistica doesn't GC it before it fires.
     try:
         with babase.ContextRef.empty():
-            babase.AppTimer(0.5, _install_buttons)
+            _install_timer = babase.AppTimer(1.0, _install_buttons, repeat=True)
     except Exception:
         _install_buttons()
 

@@ -142,6 +142,9 @@ def _ensure_bot() -> None:
         print(f"[bot] failed to ensure bot: {e}")
 
 
+_game_cmd_timer = None
+
+
 def _start_game_command_watcher() -> None:
     """Polls durable game_commands off the logic thread and dispatches sync/cancel."""
     import functools
@@ -176,9 +179,10 @@ def _start_game_command_watcher() -> None:
         else:
             threading.Thread(target=_poll_worker, daemon=True).start()
 
+    global _game_cmd_timer
     try:
         with babase.ContextRef.empty():
-            bascenev1.AppTimer(5.0, _tick, repeat=True)
+            _game_cmd_timer = bascenev1.AppTimer(5.0, _tick, repeat=True)
     except Exception as exc:
         print(f"[db] game_commands watcher failed to start: {exc}")
 
