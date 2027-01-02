@@ -400,7 +400,10 @@ def _compute_and_commit(
         p.archetype = _compute_archetype(p)
 
         if p.tier != old_tier:
+            from server.notify import send_event
+
             if TIER_ORDER[p.tier] > TIER_ORDER[old_tier]:
+                kind = "calibrated" if old_tier == Tier.U else "promoted"
                 if old_tier == Tier.U:
                     announcements.append(
                         (f"{p.name} calibrated into Tier {p.tier}!", TIER_COLORS[p.tier])
@@ -410,9 +413,25 @@ def _compute_and_commit(
                         (f"{p.name} promoted to Tier {p.tier}!", TIER_COLORS[p.tier])
                     )
             else:
+                kind = "demoted"
                 announcements.append(
                     (f"{p.name} demoted to Tier {p.tier}.", (0.85, 0.45, 0.45))
                 )
+            try:
+                send_event(
+                    "tier_update",
+                    account_id=aid,
+                    name=p.name,
+                    old_tier=str(old_tier),
+                    new_tier=str(p.tier),
+                    rating=round(p.rating, 1),
+                    archetype=str(p.archetype),
+                    kind=kind,
+                    streak=int(p.streak),
+                    season_id=str(season.season_id),
+                )
+            except Exception:
+                pass
 
         if aid in client_ids:
             diff = round(p.rating - prev_rating)

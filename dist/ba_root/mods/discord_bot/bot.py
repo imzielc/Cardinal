@@ -120,6 +120,60 @@ class DiscordBot(commands.Bot):
             return
         print(f"Discord: An error occurred while executing the command: {format_exc()}")
 
+    async def _update_status_panel(self, snap: dict) -> None:
+        from discord import Color, ui
+        from discord_bot.publisher import publish_message
+
+        try:
+            channel_id = int(config.discord.get("status_channel_id", 0))
+        except (TypeError, ValueError):
+            channel_id = 0
+        if not channel_id:
+            return
+
+        online = bool(snap.get("online"))
+        party_name = snap.get("party_name") or "Cardinal"
+        max_players = int(snap.get("max_players") or 0)
+        count = int(snap.get("player_count") or 0)
+        map_name = snap.get("map") or "—"
+        match = snap.get("active_match") or ""
+        updated_at = int(float(snap.get("updated_at") or 0))
+        color = Color.from_rgb(46, 230, 166) if online else Color.from_rgb(255, 107, 134)
+
+        state = "ONLINE" if online else "OFFLINE"
+        header = f"### {party_name} — {state}"
+        if updated_at:
+            header += f"\n-# Updated <t:{updated_at}:R>"
+
+        lines = [f"**Players:** `{count}/{max_players}` · **Map:** `{map_name}`"]
+        if match:
+            lines.append(f"**Live Match:** {match}")
+        players = snap.get("players") or []
+        if players:
+            p_lines = [
+                f"- `[{p.get('tier', 'U')}]` {p.get('name', '?')} · `{p.get('ping', 0)}ms`"
+                for p in players[:14]
+            ]
+            lines.append("\n".join(p_lines))
+
+        view = ui.LayoutView(timeout=None)
+        view.add_item(
+            ui.Container(
+                ui.TextDisplay(header),
+                ui.Separator(),
+                ui.TextDisplay("\n".join(lines)),
+                accent_color=color,
+            )
+        )
+        await publish_message(
+            self,
+            "0",
+            "status_panel",
+            "live",
+            channel_id,
+            view=view,
+        )
+
     async def _presence_loop(self) -> None:
         from server.status import server_status_store
 
@@ -146,6 +200,7 @@ class DiscordBot(commands.Bot):
                 await self.change_presence(
                     activity=Activity(type=act_type, name=status_text[:120])
                 )
+                await self._update_status_panel(snap)
             except Exception:
                 pass
             await asyncio.sleep(30)

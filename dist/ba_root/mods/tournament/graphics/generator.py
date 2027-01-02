@@ -555,9 +555,9 @@ def generate_match_result(data: dict, webhook: Webhook) -> None:
 
 
 def generate_player_standings(
-    season_id: str, stats_file: Path, webhook: Webhook
+    season_id: str, stats_data: dict | Path, webhook: Webhook
 ) -> None:
-    raw_data = read_json(stats_file)
+    raw_data = stats_data if isinstance(stats_data, dict) else read_json(stats_data)
 
     players = list(raw_data.values())
     players.sort(key=lambda x: x.get("rank", 999))
@@ -2138,36 +2138,32 @@ if __name__ == "__main__":
         generate_match_result(data["details"], webhook)
 
     elif data["type"] == "player-standings":
-        # Read directly from SQLite `stats` table (wait briefly if empty).
+        # Read directly from SQLite `stats` table.
         from server.db import db
 
-        stats_path = SEASON_DIR / "stats.json"
         deadline = time.monotonic() + 5.0
+        rows = []
         while time.monotonic() < deadline:
-            row = db.query_one("SELECT COUNT(*) AS c FROM stats WHERE scope = ?", (str(season_id),))
-            if (row and row["c"] > 0) or (stats_path.exists() and stats_path.stat().st_size > 2):
+            rows = db.query_all(
+                "SELECT account_id, name, score, kills, deaths, games, rank "
+                "FROM stats WHERE scope = ? ORDER BY rank ASC",
+                (str(season_id),),
+            )
+            if rows:
                 break
             time.sleep(0.5)
-        rows = db.query_all(
-            "SELECT account_id, name, score, kills, deaths, games, rank "
-            "FROM stats WHERE scope = ? ORDER BY rank ASC",
-            (str(season_id),),
-        )
-        if rows:
-            tmp_stats = {
-                r["account_id"]: {
-                    "name": r["name"],
-                    "score": r["score"],
-                    "kills": r["kills"],
-                    "deaths": r["deaths"],
-                    "games": r["games"],
-                    "rank": r["rank"],
-                }
-                for r in rows
+        raw_stats = {
+            r["account_id"]: {
+                "name": r["name"],
+                "score": r["score"],
+                "kills": r["kills"],
+                "deaths": r["deaths"],
+                "games": r["games"],
+                "rank": r["rank"],
             }
-            stats_path.parent.mkdir(parents=True, exist_ok=True)
-            stats_path.write_text(json.dumps(tmp_stats), encoding="utf-8")
-        generate_player_standings(season_id, stats_path, webhook)
+            for r in rows
+        }
+        generate_player_standings(season_id, raw_stats, webhook)
 
     elif data["type"] == "group-standings":
         # for group standings

@@ -127,19 +127,17 @@ def _read_season_stats(sid: str) -> dict:
         "FROM stats WHERE scope = ? ORDER BY rank ASC",
         (str(sid),),
     )
-    if rows:
-        return {
-            r["account_id"]: {
-                "name": r["name"],
-                "score": r["score"],
-                "kills": r["kills"],
-                "deaths": r["deaths"],
-                "games": r["games"],
-                "rank": r["rank"],
-            }
-            for r in rows
+    return {
+        r["account_id"]: {
+            "name": r["name"],
+            "score": r["score"],
+            "kills": r["kills"],
+            "deaths": r["deaths"],
+            "games": r["games"],
+            "rank": r["rank"],
         }
-    return _read_json(SEASONS_DIR / sid / "stats.json")
+        for r in rows
+    }
 
 
 def _read_json(path: Path) -> dict:

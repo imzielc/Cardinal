@@ -10,18 +10,6 @@ import bascenev1
 from . import utils
 from .enums import Authority
 
-_address_signatures: dict[str, str] = {}
-
-
-def set_address_signature(account_id: str, address_signature: str) -> None:
-    """cache a client's v2 address signature by account id."""
-    _address_signatures[str(account_id)] = address_signature
-
-
-def get_address_signature(account_id: str) -> str:
-    """return the cached v2 address signature for an account id."""
-    return _address_signatures.get(str(account_id), "")
-
 
 class Client:
     """Client object."""
@@ -95,8 +83,8 @@ class Client:
 
     @property
     def address(self) -> str:
-        """returns the client's v2 address signature"""
-        return get_address_signature(self.account_id)
+        """returns the client's ip-address"""
+        return _bascenev1.get_client_ip(self.client_id)
 
     @property
     def public_uuid(self) -> str:

@@ -22,7 +22,8 @@
         "leaderboard": false
     },
     "tiers": {
-        "enable": true
+        "enable": true,
+        "role_sync": false
     },
     "otp_verification": {
         "enable": false,
@@ -36,6 +37,8 @@
         "owner_id": 0,
         "staff_channel_id": 0,
         "brackets_channel_id": 0,
+        "highlights_channel_id": 0,
+        "status_channel_id": 0,
         "hold_hours": 3,
         "round_deadline_hours": 48,
         "teams_series_length": 15,

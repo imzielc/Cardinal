@@ -1255,6 +1255,90 @@ async def on_uuid_flagged(bot: commands.Bot, payload: dict) -> None:
         pass
 
 
+_TIER_ROLE_NAMES = {"S": "Tier S", "A": "Tier A", "B": "Tier B", "C": "Tier C", "D": "Tier D"}
+
+
+async def _sync_tier_role(bot: commands.Bot, account_id: str, new_tier: str) -> None:
+    if not config.read().get("tiers", {}).get("role_sync", False):
+        return
+    if not bot.guilds:
+        return
+    from tournament.link import link
+
+    did = link.discord_of(account_id)
+    if not did or not str(did).isdigit():
+        return
+    target_name = _TIER_ROLE_NAMES.get(new_tier)
+    guild = bot.guilds[0]
+    try:
+        member = guild.get_member(int(did)) or await guild.fetch_member(int(did))
+    except (discord.NotFound, discord.HTTPException):
+        return
+    try:
+        to_remove = [r for r in member.roles if r.name in _TIER_ROLE_NAMES.values() and r.name != target_name]
+        if to_remove:
+            await member.remove_roles(*to_remove, reason="Cardinal tier sync")
+        if target_name:
+            role = discord.utils.get(guild.roles, name=target_name)
+            if role is None:
+                role = await guild.create_role(name=target_name, mentionable=False, reason="Cardinal tier sync")
+            if role not in member.roles:
+                await member.add_roles(role, reason="Cardinal tier sync")
+    except (discord.Forbidden, discord.HTTPException):
+        pass
+
+
+async def on_tier_update(bot: commands.Bot, payload: dict) -> None:
+    """syncs tier Discord role and posts a highlight card for calibration/promo/demotion."""
+    aid = str(payload.get("account_id") or "")
+    new_tier = str(payload.get("new_tier") or "")
+    old_tier = str(payload.get("old_tier") or "")
+    kind = str(payload.get("kind") or "promoted")
+    name = str(payload.get("name") or aid)
+    rating = int(float(payload.get("rating") or 0))
+    archetype = str(payload.get("archetype") or "")
+    season_id = str(payload.get("season_id") or "")
+
+    if aid and new_tier:
+        await _sync_tier_role(bot, aid, new_tier)
+
+    try:
+        channel_id = int(config.discord.get("highlights_channel_id", 0))
+    except (TypeError, ValueError):
+        channel_id = 0
+    if not channel_id:
+        return
+
+    clean = "".join(ch for ch in name if not ("\ue000" <= ch <= "\uf8ff")).strip() or name
+    if kind == "calibrated":
+        title = f"Calibrated into Tier [{new_tier}]"
+        color = discord.Color.from_rgb(34, 200, 240)
+    elif kind == "promoted":
+        title = f"Promoted [{old_tier}] → [{new_tier}]"
+        color = discord.Color.from_rgb(46, 230, 166)
+    else:
+        title = f"Moved [{old_tier}] → [{new_tier}]"
+        color = discord.Color.from_rgb(255, 107, 134)
+
+    body = f"**{clean}** · Rating `{rating}`"
+    if archetype:
+        body += f" · *{archetype}*"
+    view = discord.ui.LayoutView(timeout=None)
+    view.add_item(
+        discord.ui.Container(
+            discord.ui.TextDisplay(f"### {title}\n-# Tier Season {season_id}"),
+            discord.ui.Separator(),
+            discord.ui.TextDisplay(body),
+            accent_color=color,
+        )
+    )
+    try:
+        channel = bot.get_channel(channel_id) or await bot.fetch_channel(channel_id)
+        await channel.send(view=view, allowed_mentions=discord.AllowedMentions.none())
+    except Exception:
+        pass
+
+
 HANDLERS = {
     "team_verified": on_team_verified,
     "team_created": on_team_created,
@@ -1262,6 +1346,7 @@ HANDLERS = {
     "member_left": on_member_left,
     "member_kicked": on_member_kicked,
     "uuid_flagged": on_uuid_flagged,
+    "tier_update": on_tier_update,
     "round_started": _locked_round_started,
     "match_ended": on_match_ended,
     "tournament_completed": on_tournament_completed,
