@@ -23,13 +23,16 @@ from discord_bot.ui import (
 )
 from discord_bot.ui import BenchPanelView, SwapVoteView
 from server import config
+from server.db import db
 from tournament import seasons
 from tournament.match_threads import match_threads
 from tournament.registration import Registration
 
 
 class EventReceiver(threading.Thread):
-    """listens on the bot port, dispatches incoming events as asyncio tasks."""
+    """Drains durable SQLite event_outbox rows and listens on UDP as a wake-up doorbell."""
+
+    POLL_INTERVAL_SECONDS = 15.0
 
     def __init__(self, bot: commands.Bot, loop: asyncio.AbstractEventLoop) -> None:
         super().__init__(daemon=True)
@@ -38,6 +41,8 @@ class EventReceiver(threading.Thread):
         self.running = True
         self.enabled = False
         self._tasks: set = set()
+        self._draining = False
+        self._in_flight_ids: set[int] = set()
         try:
             self.port = int(config.discord.get("bot_port", 9002))
         except (TypeError, ValueError):
@@ -45,6 +50,7 @@ class EventReceiver(threading.Thread):
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
             self.sock.bind(("127.0.0.1", self.port))
+            self.sock.settimeout(self.POLL_INTERVAL_SECONDS)
             self.enabled = True
         except OSError as e:
             print(f"Discord: could not bind event port {self.port}: {e}")
@@ -56,28 +62,87 @@ class EventReceiver(threading.Thread):
     def run(self) -> None:
         if not self.enabled:
             return
+        # Drain any events queued while the bot was down.
+        self._schedule_drain()
         while self.running:
             try:
                 data, _ = self.sock.recvfrom(8192)
+            except socket.timeout:
+                self._schedule_drain()
+                continue
             except OSError:
                 break
             try:
                 payload = json.loads(data.decode("utf-8"))
             except (ValueError, UnicodeDecodeError):
+                self._schedule_drain()
                 continue
             name = payload.get("event")
+            if name == "__doorbell__":
+                self._schedule_drain()
+                continue
             handler = HANDLERS.get(name)
             if handler is None:
                 continue
             try:
-                self.loop.call_soon_threadsafe(self._dispatch, handler, payload)
+                self.loop.call_soon_threadsafe(self._dispatch, handler, payload, None)
             except RuntimeError:
                 break
 
-    def _dispatch(self, handler, payload: dict) -> None:
+    def _schedule_drain(self) -> None:
+        if not self.running or self._draining:
+            return
         try:
-            task = self.loop.create_task(handler(self.bot, payload))
+            self.loop.call_soon_threadsafe(self._start_drain)
         except RuntimeError:
+            pass
+
+    def _start_drain(self) -> None:
+        if self._draining:
+            return
+        self._draining = True
+        task = self.loop.create_task(self._drain_outbox())
+        self._tasks.add(task)
+        task.add_done_callback(self._on_done)
+
+    async def _drain_outbox(self) -> None:
+        try:
+            rows = await asyncio.to_thread(db.pending_events, 50)
+            for row in rows:
+                eid = row["id"]
+                if eid in self._in_flight_ids:
+                    continue
+                handler = HANDLERS.get(row["event"])
+                if handler is None:
+                    await asyncio.to_thread(db.mark_event_processed, eid)
+                    continue
+                self._in_flight_ids.add(eid)
+                self._dispatch(handler, row["payload"], eid)
+        except Exception as exc:
+            print(f"Discord: outbox drain failed: {exc}")
+        finally:
+            self._draining = False
+
+    def _dispatch(self, handler, payload: dict, outbox_id: int | None = None) -> None:
+        async def _runner() -> None:
+            try:
+                await handler(self.bot, payload)
+            except Exception as exc:
+                if outbox_id is not None:
+                    await asyncio.to_thread(db.mark_event_failed, outbox_id, str(exc))
+                raise
+            else:
+                if outbox_id is not None:
+                    await asyncio.to_thread(db.mark_event_processed, outbox_id)
+            finally:
+                if outbox_id is not None:
+                    self._in_flight_ids.discard(outbox_id)
+
+        try:
+            task = self.loop.create_task(_runner())
+        except RuntimeError:
+            if outbox_id is not None:
+                self._in_flight_ids.discard(outbox_id)
             return
         self._tasks.add(task)
         task.add_done_callback(self._on_done)

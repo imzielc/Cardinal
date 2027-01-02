@@ -142,6 +142,47 @@ def _ensure_bot() -> None:
         print(f"[bot] failed to ensure bot: {e}")
 
 
+def _start_game_command_watcher() -> None:
+    """Polls durable game_commands off the logic thread and dispatches sync/cancel."""
+    import functools
+
+    from server.db import db
+
+    def _apply(cmds: list[dict]) -> None:
+        from tournament.manager import manager
+
+        for item in cmds:
+            cmd = item["command"]
+            if cmd == "sync":
+                manager.sync()
+            elif cmd == "cancel":
+                manager.cancel()
+
+    def _poll_worker() -> None:
+        try:
+            cmds = db.pending_game_commands(limit=20)
+            if not cmds:
+                return
+            for item in cmds:
+                db.mark_game_command_processed(item["id"])
+            babase.pushcall(functools.partial(_apply, cmds), from_other_thread=True)
+        except Exception:
+            pass
+
+    def _tick() -> None:
+        pool = getattr(babase.app, "threadpool", None)
+        if pool is not None:
+            pool.submit_no_wait(_poll_worker)
+        else:
+            threading.Thread(target=_poll_worker, daemon=True).start()
+
+    try:
+        with babase.ContextRef.empty():
+            bascenev1.AppTimer(5.0, _tick, repeat=True)
+    except Exception as exc:
+        print(f"[db] game_commands watcher failed to start: {exc}")
+
+
 # ba_meta export babase.Plugin
 class Load(babase.Plugin):
     def __init__(self) -> None:
@@ -198,6 +239,9 @@ class Load(babase.Plugin):
 
         # reload hooks.
         bascenev1.reload_hooks()
+
+        # start non-blocking game_commands watcher.
+        _start_game_command_watcher()
 
         # spawn api and auto-pull in the background.
         threading.Thread(target=_startup_tasks, daemon=True).start()

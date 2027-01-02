@@ -635,8 +635,13 @@ class TournamentCommands(
             return
 
         from tournament.brackets import Brackets
+        from server.db import db
         brackets = Brackets(season_id=seasons.active_season)
         response = brackets.give_win_to_team(match_index=match_index, team_index=team_index)
+        try:
+            db.enqueue_game_command("sync", {"source": "discord_win"})
+        except Exception:
+            pass
         await interaction.response.send_message(response, ephemeral=True)
 
     @app_commands.command(name="list")

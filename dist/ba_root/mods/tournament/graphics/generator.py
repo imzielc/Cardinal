@@ -27,12 +27,25 @@ RESAMPLE_BICUBIC = getattr(Image, "Resampling", Image).BICUBIC
 
 ##### start setup #####
 
+ASSETS_DIR = GRAPHICS_DIR / "assets"
+
 FILES = {
     "title.png": "https://files.catbox.moe/vx4tt3.png",
     "logo.png": "https://files.catbox.moe/09phpf.png",
     "arial.ttf": "https://cdn.jsdelivr.net/gh/taveevut/Windows-10-Fonts-Default@master/arial.ttf",
     "arialbd.ttf": "https://cdn.jsdelivr.net/gh/taveevut/Windows-10-Fonts-Default@master/arialbd.ttf",
 }
+
+
+def _resolve_asset(filename: str) -> Path:
+    """Prefers bundled assets/, falls back to legacy GRAPHICS_DIR/."""
+    bundled = ASSETS_DIR / filename
+    if bundled.exists():
+        return bundled
+    legacy = GRAPHICS_DIR / filename
+    if legacy.exists():
+        return legacy
+    return bundled
 
 
 def download(url: str, path: str) -> bool:
@@ -46,9 +59,10 @@ def download(url: str, path: str) -> bool:
 
 def verify_dependencies() -> bool:
     """verifies that all dependencies are present"""
+    ASSETS_DIR.mkdir(parents=True, exist_ok=True)
     download_statuses = []
     for file, url in FILES.items():
-        file_path = GRAPHICS_DIR / file
+        file_path = _resolve_asset(file)
         if not file_path.exists():
             download_statuses.append(download(url, str(file_path)))
 
@@ -56,11 +70,11 @@ def verify_dependencies() -> bool:
 
 ##### end setup #####
 
-LOGO_FILE = GRAPHICS_DIR / "logo.png"
-TITLE_FILE = GRAPHICS_DIR / "title.png"
+LOGO_FILE = _resolve_asset("logo.png")
+TITLE_FILE = _resolve_asset("title.png")
 
-REGULAR = GRAPHICS_DIR / "arial.ttf"
-BOLD = GRAPHICS_DIR / "arialbd.ttf"
+REGULAR = _resolve_asset("arial.ttf")
+BOLD = _resolve_asset("arialbd.ttf")
 
 WIDTH = 1920
 HEIGHT = 1080
@@ -2103,10 +2117,14 @@ if __name__ == "__main__":
         generate_match_result(data["details"], webhook)
 
     elif data["type"] == "player-standings":
-        # for player standings
-        # wait 10 seconds for the stats to be updated.
-        time.sleep(10)
-        generate_player_standings(season_id, SEASON_DIR / "stats.json", webhook)
+        # wait briefly for stats.json to flush instead of always sleeping 10s
+        stats_path = SEASON_DIR / "stats.json"
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline:
+            if stats_path.exists() and stats_path.stat().st_size > 2:
+                break
+            time.sleep(0.5)
+        generate_player_standings(season_id, stats_path, webhook)
 
     elif data["type"] == "group-standings":
         # for group standings

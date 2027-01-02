@@ -1,4 +1,5 @@
-from server.storage import Storage
+from server.storage import Storage, _file_lock
+from server.db import db as cardinal_db
 from server import config
 from tournament.storage import SEASONS_DIR
 from typing import BinaryIO
@@ -31,8 +32,6 @@ class Webhook(Storage):
         else:
             url = self.dashboard_url
 
-        db = self.read()
-
         payload = {}
         if content:
             payload["content"] = content
@@ -43,14 +42,23 @@ class Webhook(Storage):
             data = payload
         else:
             data = None
-        
+
         response = self.session.post(url=f"{url}?wait=true", data=data, files=files)
         response.raise_for_status()
-        db[key] = {
-            "message_id": response.json()["id"],
-            "url": url,
-        }
-        self.commit(db)
+        msg_id = response.json()["id"]
+        with _file_lock(self.path):
+            db = self.read()
+            db[key] = {
+                "message_id": msg_id,
+                "url": url,
+            }
+            self.commit(db)
+        try:
+            cardinal_db.set_discord_message(
+                self.season_id, "webhook", key, 0, int(msg_id), extra={"url": url}
+            )
+        except Exception:
+            pass
 
     def edit(self, key: str, files: dict | None = None, content: str | None = None) -> None:
         """edits an image from webhook."""
@@ -64,7 +72,7 @@ class Webhook(Storage):
 
         if files:
             payload["attachments"] = []
-        
+
         url = self.message_url(data["url"], data["message_id"])
         payload = json.dumps(payload)
 
@@ -72,14 +80,19 @@ class Webhook(Storage):
 
     def delete(self, key: str) -> None:
         """deletes an image from webhook."""
-        db = self.read()
-        data = db.get(key)
-        if not data:
-            return
-        url = self.message_url(data["url"], data["message_id"])
-        self.session.delete(url=url)
-        del db[key]
-        self.commit(db)
+        with _file_lock(self.path):
+            db = self.read()
+            data = db.get(key)
+            if not data:
+                return
+            url = self.message_url(data["url"], data["message_id"])
+            self.session.delete(url=url)
+            del db[key]
+            self.commit(db)
+        try:
+            cardinal_db.delete_discord_message(self.season_id, "webhook", key)
+        except Exception:
+            pass
 
     def message_url(self, url: str, message_id: str) -> str:
         """returns the message url for the webhook."""

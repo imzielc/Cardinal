@@ -18,6 +18,7 @@ from discord_bot.cogs.tiers import TierCommands
 from discord_bot.cogs.tournament import TournamentCommands
 from discord_bot.events import EventReceiver, reconcile_match_threads
 from discord_bot.held_posts import HeldPosts
+from discord_bot.render_worker import render_worker
 from discord_bot.ui import (
     BenchPanelView,
     ReadyPanelView,
@@ -133,12 +134,14 @@ class DiscordBot(commands.Bot):
         # the game announces a round once; recover threads it sent before we were up.
         if not self._reconciled:
             self._reconciled = True
+            render_worker.start(self.loop)
             await reconcile_match_threads(self)
 
     async def close(self) -> None:
         if self._events:
             self._events.shutdown()
             self._events = None
+        await render_worker.stop()
         await super().close()
 
 
