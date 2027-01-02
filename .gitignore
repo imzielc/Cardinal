@@ -8,3 +8,5 @@ __pycache__/
 MIGRATION_1_8.md
 dist/bombsquad_headless
 dist/bombsquad_headless_arm
+dist/ba_root/mods/database/
+dist/ba_root/mods/database_v1_backup/

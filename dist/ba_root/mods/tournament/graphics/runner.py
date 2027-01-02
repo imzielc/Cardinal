@@ -1,4 +1,4 @@
-"""runs and generates the graphical images and sends to discord webhooks"""
+"""runs and generates the graphical images and queues them for the Discord bot"""
 
 from __future__ import annotations
 

@@ -1,6 +1,7 @@
 # Cardinal Bombsquad Server Scripts
-- **Script version**: 1.7.61
-- **Protocol version**: 36/editable (game versions below script version won't be allowed to join)
+- **Script version**: 1.8.10
+- **Protocol version**: 57 (default; editable in `config.toml` — older clients below the host protocol won't be allowed to join)
+- **Runtime**: Python 3.14 via `uv`
 
 ![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)
 [![Discord](https://img.shields.io/badge/Discord-Join%20Chat-7289DA?style=for-the-badge&logo=discord&logoColor=white&labelColor=7289DA)](https://discord.gg/uGqhNWpWPY)
@@ -19,21 +20,25 @@ curl -fsSL https://install.thecardinal.workers.dev | bash
    ```bash
    cd Cardinal
    ```
-2. Configure settings in `mods_config.json` to your liking.
+2. Configure settings in `mods_config.json` and `config.toml`.
 3. Open a tmux session (recommended for persistent background execution):
    ```bash
    tmux
    ```
-4. Run the server:
+4. Run the server (auto-downloads the matching Linux `x86_64` or `arm64` headless binary on first start):
    ```bash
    ./bombsquad_server
+   ```
+   To force re-downloading a newer headless build for the same version:
+   ```bash
+   ./bombsquad_server --uh
    ```
 
 ---
 
 ## Discord Bot Integration
-- Runs the Discord bot as an isolated process, so it never touches the game's frame budget.
-- Communicates with the game server via a local socket tunnel, in both directions.
+- Runs the Discord bot as an isolated process, so it never touches the game's frame budget and survives game restarts.
+- All tournament posts (brackets, results, standings, registrations, announcements) are published directly by the bot using channel IDs — no webhooks needed.
 - Configure the bot under the `discord` section of `mods_config.json`:
 
 | Key | What it does |
@@ -42,174 +47,132 @@ curl -fsSL https://install.thecardinal.workers.dev | bash
 | `token` | Discord bot token |
 | `owner_id` | Bot owner's Discord user ID (top authority, can't be revoked) |
 | `port` | Game server's socket port (default `9001`) |
-| `bot_port` | Bot's socket port for receiving game events (default `9002`) |
-| `staff_channel_id` | Channel where held posts wait for review |
-| `brackets_channel_id` | Parent channel where match threads are created |
-| `hold_hours` | Auto-publish delay for held posts (default `3`) |
+| `bot_port` | Bot's wake-up port for receiving game events (default `9002`) |
+| `staff_channel_id` | Channel where held posts and ready panels appear |
+| `brackets_channel_id` | Bracket images and private match threads |
+| `dashboard_channel_id` | Player rankings and group standings |
+| `results_channel_id` | Match result cards with MVP and box score |
+| `registrations_channel_id` | Registration confirmation cards |
+| `announcements_channel_id` | Live match announcements and captain lists |
+| `highlights_channel_id` | Optional tier calibration / promotion / demotion feed |
+| `status_channel_id` | Optional live auto-edited server status card |
+| `hold_hours` | Auto-publish delay for held posts (default `3`, `0` disables) |
 | `invite_expire_hours` | Registration invitation expiry window |
-| `webhooks.*` | Webhook URLs for the five tournament channels |
 
 ### Bot Permissions
-The bot needs the following, depending on what you're using:
-
 - **Guild-level**: `Manage Roles`, `Manage Channels`, `Kick Members`, `Ban Members`, `Read Message History`, `Send Messages`, `Attach Files`, `Embed Links`, `Use Application Commands`.
-- **Registration channel** (where the panel is posted): `Manage Threads`, `Create Private Threads`, `Send Messages in Threads`, `Send Messages`.
-- **Brackets channel** (where match threads are created): `Create Private Threads`, `Send Messages in Threads`, `Manage Threads`.
-- **Staff channel**: `Send Messages`, `Read Message History`, `Attach Files`.
+- **Registration & brackets channels**: `Manage Threads`, `Create Private Threads`, `Send Messages in Threads`, `Send Messages`, `Attach Files`.
+- **Staff / dashboard / results / announcements / highlights / status channels**: `Send Messages`, `Read Message History`, `Attach Files`.
 
-The bot's own role needs to be positioned above any role it creates (Participant, Team, Group).
+The bot's own role needs to be positioned above any role it creates (`Participant`, `Team`, `Group`, `Tier S`–`Tier D`).
 
 ---
 
 ## General Bot Commands
-- `/cmd <command>`: Sends a chat command to the game server (executes according to the user's in-game authority level).
-- `/say <message>`: Broadcasts a chat message directly into the game.
-- `/list`: Displays the players currently inside the server.
+- `/cmd <command>`: Sends a chat command to the game server (admin+, also checked against your in-game authority level).
+- `/say <message>`: Broadcasts a chat message directly into the game (admin+).
+- `/list`: Shows the players currently inside the server.
+- `/rank [user]`: Shows a player's current casual tier, rating, record, K/D, and playstyle.
+- `/leaderboard`: Shows the top 10 ranked players in the active tier season.
 - `/owner <user>`: Grants or revokes server owner permissions.
 - `/admin <user>`: Grants or revokes server admin permissions.
 - `/announce <channel> <message> [role]`: Sends a bot-authored message to any channel or thread. Optional single role ping.
-- `/ssh <command>`: Runs a shell command on the server's host, in the project root (leader only, 30s timeout). Used for `git pull`, logs, and other server maintenance without needing to SSH in.
+- `/ssh <command>`: Runs a shell command on the host in the project root (leader only, 30s timeout).
+- `/bot-restart` / `/bot-stop` / `/api-restart`: Manage the detached bot and API processes.
+
+The bot's presence automatically updates every 30 seconds to show online player count, current map, or live tournament match.
 
 ---
 
 ## Account Linking
-Before a player can register for a tournament, their Discord account must be linked to their in-game account. This is one-time and carries across seasons.
+Before registering for a tournament or checking `/rank`, link your Discord account to your BombSquad account (one-time, persists across seasons):
 
 1. Run `/account link` in Discord. The bot replies with a 6-digit code.
 2. Join the game server and run `/link <code>` in chat.
-3. Done. The bot now knows which in-game account belongs to which Discord user.
+3. Done.
 
 Commands under `/account`:
-
-- `/account link`: Issues a code to link your accounts.
-- `/account status`: Shows the linked in-game account (tag, account id, creation date, last seen, active days).
-- `/account unlink`: Removes your link. Blocked while you're on a tournament team; use `/tournament leave` first.
-- `/account whois <user>` (admin): Shows which in-game account a Discord user has linked.
-- `/account set <user> <account_id>` (leader): Replaces a linked user's in-game account. Clears their verification — they'll need to run `/verify` again.
+- `/account link`: Issues a 6-digit link code.
+- `/account status`: Shows your linked in-game account details.
+- `/account unlink`: Removes your link (blocked while on a tournament team; use `/tournament leave` first).
+- `/account whois <user>` (admin): Shows a Discord user's linked in-game account.
+- `/account set <user> <account_id>` (leader): Replaces a linked user's in-game account.
 
 ---
 
 ## Tournament System
 
-Cardinal provides an automated, high-stability tournament system managed entirely from Discord. Registrations, verification, brackets, match threads, and cleanup all happen without admin intervention once a season is running.
+Cardinal runs automated tournaments managed from Discord with durable storage, private team/match threads, live ready checks, swap votes, bench substitutions, and generated bracket/result graphics.
 
-### Channel & Webhook Setup
-Create five Discord channels and add their webhook URLs to `mods_config.json` under `discord.webhooks`:
-
-1. **`brackets`**: Bracket images and match threads live here.
-2. **`results`**: Match result images and score summaries.
-3. **`dashboard`**: Player rankings, leaderboards, and group standings.
-4. **`registrations`**: Registration confirmation cards.
-5. **`announcements`**: Tournament announcements and captain lists.
-
-Set the brackets channel's ID as `discord.brackets_channel_id` in config — that's where match threads get created. Enable `Send Messages in Threads` on both the brackets and registration channels so teams can chat inside their threads.
-
-The title and logo images used on the bracket graphics can be swapped in `dist/ba_root/mods/tournament/graphics/generator.py`.
+### Channel Setup
+Set these channel IDs in `mods_config.json` under `discord`:
+- **`brackets_channel_id`**: Bracket images and match threads.
+- **`results_channel_id`**: Match result cards (scores, MVP, top performers).
+- **`dashboard_channel_id`**: Player rankings and group standings.
+- **`registrations_channel_id`**: Registration confirmation cards.
+- **`announcements_channel_id`**: Match announcements and captain lists.
+- **`staff_channel_id`**: Held posts review and staff ready panels.
+- **`highlights_channel_id`** *(optional)*: Casual tier calibration, promotion, and demotion cards.
+- **`status_channel_id`** *(optional)*: Single live server status card updated every 30 seconds.
 
 ### Registration Flow
-1. An admin posts a registration panel with `/tournament register-panel`. The panel stays live across the whole season — it updates itself as teams register and verify.
-2. Players click **Register** on the panel. Solo seasons register instantly. Team seasons ask the captain to pick their teammates.
-3. A private thread is created for each team, with every member invited. They see the current roster, expiry countdown, and Accept/Decline buttons.
-4. Once every member accepts, the buttons lock and the roster is fixed.
-5. Every member joins the game and runs `/verify` (no code needed — the bot uses their linked account).
-6. When everyone on a team has verified, the team is confirmed. A registration card posts to the registrations channel pinging the team's role.
+1. Post a registration panel with `/tournament register-panel`. It stays live across the season and updates automatically.
+2. Players click **Register**. Solo teams register immediately; multi-player teams ask the captain to select teammates.
+3. A private team thread is created with roster, expiry countdown, and Accept/Decline buttons.
+4. Once all main members accept, the team is `REGISTERED` and a confirmation card posts to the registrations channel.
+5. Device UUIDs are baselined automatically on each player's first `/ready` in-game.
 
-### Invitation Threads
-- Each team's invitation lives in its own private thread. Only the team's members (and staff) can see it.
-- Captains can invite replacements with `/tournament invite <user>` if someone declines or leaves.
-- The thread pings teams about upcoming matches automatically, so teams can coordinate in one place.
+### Bench, Swaps & Waitlist
+- **Waitlist**: When registrations are closed, the panel becomes **Join Waitlist**. If a team expires or drops before start, the oldest waitlisted team promotes automatically.
+- **Bench**: Captains can add bench players (`/tournament bench-add` / `bench-remove`) and request a match substitution with `/tournament bench-activate` (6h auto-accept if the replaced main doesn't respond).
+- **Permanent swaps**: Leaders can open a 48h community vote via `/tournament swap`. Open votes show a live Approve/Reject tally.
 
-### Expiry & Reminders
-- Team invitations expire after a configurable window (`invite_expire_hours`). Verified teams never expire.
-- If a team's invitation is nearing expiry and still has pending actions (unaccepted invites or unverified members), the bot posts reminders in the team's thread during the final 24 hours. Teams with nothing left to do get no reminders.
-- `/tournament extend <hours>` (leader): Extends the expiry window for all pending teams and updates the config default for future seasons. Teams still past deadline after the extension are cleaned up immediately.
-
-### Waitlist
-- When registrations are closed, the panel's button becomes **Join Waitlist**.
-- Waitlisted teams are queued in order. If a team drops, expires, or is dissolved before the tournament starts, the oldest queued team is promoted into a real slot automatically — a new thread is created for them, roles are assigned, and they get the normal invitation flow.
-- `/tournament waitlist` (leader): Lists the queued teams in order.
-
-### Match Threads & Round Starts
-- When a new round becomes playable, one private thread per match is created in the brackets channel. Both teams are added, their team roles are pinged, and the match details are posted inside.
-- Each team also gets a notification in their own invitation thread listing their upcoming match and a link to the match thread.
-- **Delayed releases**: A completed round doesn't immediately announce the next one. Instead, the next round becomes playable but stays quiet until the nightly window (12:00 AM – 8:00 AM IST), at which point it's released and threads are created. Teams wake up to fresh matches without being pinged during the day.
-- **Force release**: `/tournament release` (leader) skips the window and releases a pending round immediately. Only works when a round is queued and no match is currently running.
-
-### Tournament Modes
-
-**Single Elimination**
-- Optional group stage if team count is divisible into groups. Top qualifying teams advance to the knockout stage.
-- Concludes with a final (1st/2nd) and a third-place match (3rd/4th). Both are labelled distinctly on the bracket and in match threads.
-- Minimum 4 teams.
-
-**Double Elimination**
-- Every team starts in the winners bracket. Two losses eliminate a team.
-- Supports any team count ≥ 4; byes are seeded automatically when the count isn't a power of two.
-- The grand final pits the winners champion against the losers champion. If the losers champion wins, an automatic reset match decides the tournament.
-- Final rankings appear on the bracket graphic once the tournament completes.
+### Match Threads & Round Releases
+- When a round starts, each match gets a private thread in `brackets_channel_id` with both teams added and a live ready/match status card.
+- Rounds completing during the day queue quietly until the nightly release window (12:00 AM – 8:00 AM IST). Leaders can skip the wait with `/tournament release`.
+- **Single Elimination**: Group stage (when team count divides cleanly) into knockout brackets with a 3rd-place match. Minimum 4 teams.
+- **Double Elimination**: Winners, Losers (with drop connectors), and Grand Final (with automatic reset if the losers champion wins). Minimum 4 teams.
 
 ### Staff Review (Held Posts)
-Bracket images and captain announcements can be held for staff review before going public:
-- Held posts appear in the staff channel first, tagging only the owners.
-- Each staff message has **Send now** and **Cancel** buttons.
-- Posts auto-publish after `hold_hours` (default `3` hours).
-- If a bracket updates while it's still held, the held post updates in place rather than spamming a new one.
-- Set `staff_channel_id: 0` or `hold_hours: 0` to disable holding — everything posts publicly immediately.
-- Match results, dashboards, and live match announcements are never held; they post in real time.
+When `staff_channel_id` and `hold_hours > 0` are set, bracket images and captain lists wait in the staff channel with **Send now** / **Cancel** buttons for staff (admins & leaders) before auto-publishing after `hold_hours`. Set `hold_hours: 0` to publish immediately.
 
-### Tournament Commands (Leader / Admin)
+### Tournament Commands
+- `/tournament create <type> <series> [mode]` (leader): Create a season (`SOLO`/`DUO`/`TRIO`/`SQUAD`, `BO1`/`BO3`/`BO5`/`BO7`, `SINGLE_ELIMINATION`/`DOUBLE_ELIMINATION`).
+- `/tournament register-panel` (leader): Post the live registration panel.
+- `/tournament registrations <open/close>` (leader): Open or close signups.
+- `/tournament start` (leader): Generate brackets and start the season.
+- `/tournament list` (leader): List playable matches in active rounds.
+- `/tournament teams`: List registered teams and status.
+- `/tournament invite <user>` (captain): Invite a teammate.
+- `/tournament leave`: Leave or dissolve your team.
+- `/tournament bench-add` / `bench-remove` / `bench-activate` (captain): Manage bench players and match subs.
+- `/tournament bench-force` (leader): Force a bench substitution.
+- `/tournament swap` (leader): Open a 48h permanent swap vote.
+- `/tournament release` (leader): Release a queued round immediately.
+- `/tournament extend <hours>` (leader): Extend pending invitation deadlines.
+- `/tournament waitlist` (leader): List waitlisted teams.
+- `/tournament start-match` (leader, with match autocomplete): Force-start a match once both teams have at least 1 ready player.
+- `/tournament win` (leader, with match autocomplete): Manually award a match win.
+- `/tournament uuid-accept` / `uuid-reject` (leader): Resolve flagged device UUID changes.
+- `/tournament cancel` (leader): Cancel the active season and clean up threads/roles.
 
-- `/tournament create <type> <series> [mode]`: Creates a tournament season.
-  - `type`: `SOLO`, `DUO`, `TRIO`, or `SQUAD`
-  - `series`: `BO1`, `BO3`, `BO5`, or `BO7`
-  - `mode`: `SINGLE_ELIMINATION` (default) or `DOUBLE_ELIMINATION`
-- `/tournament register-panel`: Posts the registration panel in the current channel.
-- `/tournament registrations <open/close>`: Opens or closes player registrations.
-- `/tournament start`: Starts the tournament and generates the initial brackets.
-- `/tournament list`: Lists all playable matches in the active rounds.
-- `/tournament teams`: Lists every registered team, their status, and expiry (visible to everyone).
-- `/tournament invite <user>`: Invites a new member to the caller's team (captain only).
-- `/tournament leave`: Leaves your team. Captains dissolve the whole team; members leave individually.
-- `/tournament release`: Releases a pending round start immediately, skipping the night window.
-- `/tournament extend <hours>`: Extends the invitation expiry for all pending teams and the config default.
-- `/tournament waitlist`: Lists the queued teams in order.
-- `/tournament win <match-index> <team-index>`: Manually awards a match to a team.
-- `/tournament uuid <user> <uuid>`: Updates a registered player's device UUID.
-- `/tournament cancel`: Cancels the active season. Closes registrations, drops held posts, stops any running match, and cleans up roles and threads.
-
-### Player Commands
-
-**Discord**
-- `/account link`: Issues a link code.
-- `/account status`: Shows your linked in-game account.
-- `/tournament register`: (via the registration panel) signs you up for the active season.
-- `/tournament invite <user>`: Invites a teammate (captain only).
-- `/tournament leave`: Leaves or dissolves your team.
-- `/tournament teams`: Lists registered teams and their status.
-
-**In-Game**
-- `/link <code>`: Redeems a Discord link code.
-- `/verify`: Completes your tournament registration.
-- `/ready`: Signals you're ready for your pending match. When every player in the match is ready, the match launches automatically.
-- `/mpause`: Requests a pause. Both team captains must agree; the match resumes via `/ready` afterwards.
+### In-Game Player Commands
+- `/link <code>`: Redeem a Discord link code.
+- `/ready`: Ready up for your pending match (also baselines your device UUID).
+- `/mpause`: Request a match pause (both captains must agree).
+- `/rank` (`/stats`) and `/top` (`/lb`): Check casual tier ratings and leaderboard.
 
 ---
 
-## Tournament Security
-- The device UUID and account ID captured during `/verify` are locked to the player for the season.
-- Players trying to join a match from a different device or account are blocked.
-- Server admins can update a player's registered UUID with `/tournament uuid` if a legitimate device change is required.
-- Leaders can update a player's linked account with `/account set` if they relink to a new account. Doing so clears their verification — they'll need to `/verify` again in-game.
+## Tier System
+- Automated casual skill tiers (`S`, `A`, `B`, `C`, `D`, `U`) running on non-tournament rounds with 3+ players.
+- Overhead tier badges in-game, 2-month Tier Seasons with soft downward reset, and inactivity decay for A/S.
+- Optional Discord role sync (`tiers.role_sync: true`) and promotion/demotion feed (`discord.highlights_channel_id`).
 
 ---
 
 ## Updating the Server
-The server pulls the latest `main` automatically, 30 seconds after every start. New code takes effect on the next restart — nothing restarts on its own.
+The server checks for updates on the current git branch 30 seconds after every start (`git pull --ff-only`). Changes apply on the next restart.
 
-- Toggle via `auto_pull` in `mods_config.json` (top level, defaults to `true`).
-- Silent when there's nothing new. One console line when something was pulled or when the pull failed.
-
-For instant testing:
-
-1. `/ssh command: git pull origin main` — pulls immediately.
-2. `/cmd command: /quit` — restarts the server with the new code.
+- Toggle via `auto_pull` in `mods_config.json` (defaults to `true`).
+- For instant updates: `/ssh command: git pull --ff-only` then `/cmd command: /quit`.

@@ -8,7 +8,7 @@ import subprocess
 import io
 from tournament.graphics.runner import GRAPHICS_DIR
 from tournament import posts
-from tournament.webhook import Webhook
+from tournament.publisher import Publisher as Webhook
 from tournament.storage import SEASONS_DIR
 from pathlib import Path
 
@@ -1997,6 +1997,22 @@ def generate_double_elimination(season_dir: Path, webhook: Webhook) -> None:
         mid = ax + (bx - ax) / 2
         d.line([(ax, ay), (mid, ay), (mid, by), (bx, by)], fill=(*color, 150), width=3)
 
+    def connect_drop(a: tuple, b: tuple, color):
+        ax, ay = a[0] + DE_CARD_W / 2, a[1] + DE_CARD_H / 2
+        bx, by = b[0] + DE_CARD_W / 2, b[1] - DE_CARD_H / 2
+        steps = max(4, int(abs(by - ay) / 18))
+        for s in range(0, steps, 2):
+            t0 = s / steps
+            t1 = min(1.0, (s + 1) / steps)
+            d.line(
+                [
+                    (ax + (bx - ax) * t0, ay + (by - ay) * t0),
+                    (ax + (bx - ax) * t1, ay + (by - ay) * t1),
+                ],
+                fill=(*color, 95),
+                width=2,
+            )
+
     every = [m for part in (winners, losers) for rd in part.values() for m in rd["matches"].values()]
     every += list(grand_final.values())
     for match in every:
@@ -2006,11 +2022,16 @@ def generate_double_elimination(season_dir: Path, webhook: Webhook) -> None:
             if not source:
                 continue
             kind, bracket, round_id, match_id = source.split(":")
-            if kind == "W" and f"{bracket}-{round_id}-{match_id}" in positions:
+            src_key = f"{bracket}-{round_id}-{match_id}"
+            if src_key not in positions:
+                continue
+            if kind == "W":
                 color = GOLD if match["bracket"] == "grand-final" else (
                     DE_WINNERS_COLOR if bracket == "winners" else DE_LOSERS_COLOR
                 )
-                connect(positions[f"{bracket}-{round_id}-{match_id}"], positions[key], color)
+                connect(positions[src_key], positions[key], color)
+            elif kind == "L":
+                connect_drop(positions[src_key], positions[key], DE_LOSERS_COLOR)
 
     # the cards
     for match in every:

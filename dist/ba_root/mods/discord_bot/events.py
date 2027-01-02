@@ -768,8 +768,8 @@ async def on_tournament_completed(bot: commands.Bot, payload: dict) -> None:
 
 
 async def on_match_announcement(bot: commands.Bot, payload: dict) -> None:
-    """a match is going live. post the announcement directly."""
-    from tournament.webhook import Webhook
+    """a match is going live. post the announcement via the bot publisher."""
+    from tournament.publisher import Publisher
 
     season_id = str(payload.get("season_id") or "")
     role_id = int(payload.get("participant_role_id") or 0)
@@ -781,13 +781,71 @@ async def on_match_announcement(bot: commands.Bot, payload: dict) -> None:
 
     prefix = f"**{label}** — " if label else ""
     message = f"<@&{role_id}> {prefix}**{team1}** vs **{team2}** is live now in the server!"
-    webhook = Webhook(season_id)
+    publisher = Publisher(season_id)
     try:
         await asyncio.to_thread(
-            webhook.send, "announcements", "match-announcement", None, message
+            publisher.send, "announcements", "match-announcement", None, message
         )
     except Exception as e:
         print(f"Discord: match announcement failed: {e}")
+
+
+async def _update_match_thread_card(
+    bot: commands.Bot,
+    season_id: str,
+    match_key: str,
+    state: str,
+    snapshot: dict,
+) -> None:
+    """Maintains one live Components v2 status card inside the match's private thread."""
+    from discord_bot.publisher import publish_message
+
+    threads = match_threads.get(season_id)
+    thread_id = int(threads.get(match_key) or 0)
+    if not thread_id:
+        return
+
+    teams = snapshot.get("teams") or {}
+    lines = []
+    for tname, info in teams.items():
+        if isinstance(info, dict):
+            ready = info.get("ready") or []
+            total = info.get("total") or 0
+            mark = "Ready" if len(ready) >= max(1, total - 1) else f"{len(ready)}/{total} ready"
+            lines.append(f"**{tname}** — `{mark}`")
+        else:
+            lines.append(f"**{tname}** — `{info}`")
+    if not lines:
+        lines.append(_ready_panel_content(match_key, snapshot)[:1500])
+
+    if state == "started":
+        title = "MATCH LIVE"
+        color = discord.Color.from_rgb(46, 230, 166)
+    else:
+        title = "READY CHECK"
+        color = discord.Color.from_rgb(34, 200, 240)
+
+    view = discord.ui.LayoutView(timeout=None)
+    view.add_item(
+        discord.ui.Container(
+            discord.ui.TextDisplay(f"### {title} · `{match_key}`"),
+            discord.ui.Separator(),
+            discord.ui.TextDisplay("\n".join(lines)),
+            accent_color=color,
+        )
+    )
+    try:
+        await publish_message(
+            bot,
+            season_id,
+            "match_card",
+            match_key,
+            thread_id,
+            view=view,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+    except Exception:
+        pass
 
 async def on_ready_panel(bot: commands.Bot, payload: dict) -> None:
     from tournament import posts
@@ -802,6 +860,7 @@ async def on_ready_panel(bot: commands.Bot, payload: dict) -> None:
         return
 
     if state == "started":
+        await _update_match_thread_card(bot, season_id, match_key, state, snapshot)
         entry = ready_panels.get(season_id, match_key)
         if entry:
             content = _ready_panel_content(match_key, snapshot) if snapshot else None
@@ -832,6 +891,7 @@ async def on_ready_panel(bot: commands.Bot, payload: dict) -> None:
 
     total_ready = int(snapshot.get("total_ready") or 0)
     entry = ready_panels.get(season_id, match_key)
+    await _update_match_thread_card(bot, season_id, match_key, state, snapshot)
 
     # panel only exists from the 2nd /ready onwards.
     if total_ready < 2 and not entry:

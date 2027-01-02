@@ -21,7 +21,7 @@ from pathlib import Path
 
 from server import config
 from tournament.storage import SEASONS_DIR
-from tournament.webhook import Webhook
+from tournament.publisher import Publisher
 
 try:
     import fcntl
@@ -141,7 +141,7 @@ def update(post_id: str, **changes) -> dict | None:
 
 
 def _publish_now(
-    webhook: Webhook,
+    webhook: Publisher,
     type: str,
     key: str,
     filename: str | None,
@@ -157,7 +157,7 @@ def _publish_now(
 
 
 def submit(
-    webhook: Webhook,
+    webhook: Publisher,
     type: str,
     key: str,
     label: str,
@@ -216,7 +216,7 @@ def publish(post_id: str) -> bool:
         if record is None or record["state"] != PENDING:
             return False
         _publish_now(
-            Webhook(record["season_id"]),
+            Publisher(record["season_id"]),
             record["type"],
             record["key"],
             record.get("filename"),
@@ -267,7 +267,7 @@ def _remove_image(record: dict) -> None:
 
 def announce_lines(season_id: str, lines: list[str], label: str, key_prefix: str) -> None:
     """posts text lines to the announcements channel, split in messages that fit discord's limit."""
-    webhook = Webhook(season_id)
+    webhook = Publisher(season_id)
     chunk, number = "", 1
     for line in lines:
         if chunk and len(chunk) + len(line) + 1 > MESSAGE_LIMIT:
