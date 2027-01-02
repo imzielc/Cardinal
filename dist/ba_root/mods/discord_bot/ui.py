@@ -1190,10 +1190,23 @@ class SwapVoteView(ui.View):
                 "This vote is closed or the choice was rejected.", ephemeral=True
             )
             return
-        await interaction.response.send_message(
-            f"Vote recorded: {choice}. You can change it any time before the vote closes.",
-            ephemeral=True,
-        )
+        yes = sum(1 for v in vote.votes.values() if v == "yes")
+        no = sum(1 for v in vote.votes.values() if v == "no")
+        base = (interaction.message.content or "").split("\n\n**Live tally:**")[0]
+        tally = f"\n\n**Live tally:** `{yes}` approve · `{no}` reject (quorum: `3`)"
+        try:
+            await interaction.response.edit_message(
+                content=f"{base}{tally}", view=self
+            )
+            await interaction.followup.send(
+                f"Vote recorded: **{choice}**. You can change it before the vote closes.",
+                ephemeral=True,
+            )
+        except discord.HTTPException:
+            await interaction.response.send_message(
+                f"Vote recorded: {choice} ({yes} approve / {no} reject).",
+                ephemeral=True,
+            )
 
     async def _approve(self, interaction: Interaction) -> None:
         await self._cast(interaction, "yes")

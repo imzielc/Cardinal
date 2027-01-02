@@ -1,17 +1,20 @@
-"""storage for ready-panel and bench-panel message ids."""
+"""ready-panel and bench-panel registry backed by SQLite WAL `discord_messages`."""
 
-from server.storage import Storage
+from __future__ import annotations
+
+from server.db import db
 
 
-class ReadyPanels(Storage):
-    def __init__(self) -> None:
-        super().__init__("ready_panels.json", "tournament")
-        if not self.path.exists():
-            self.commit({})
-
+class ReadyPanels:
     def get(self, season_id: str, match_key: str) -> dict | None:
-        db = self.read()
-        return (db.get(str(season_id)) or {}).get(str(match_key))
+        rec = db.get_discord_message(str(season_id), "ready_panel", str(match_key))
+        if not rec:
+            return None
+        return {
+            "message_id": int(rec["message_id"]),
+            "channel_id": int(rec["channel_id"]),
+            "can_force": bool(rec["extra"].get("can_force", False)),
+        }
 
     def set(
         self,
@@ -21,54 +24,64 @@ class ReadyPanels(Storage):
         channel_id: int,
         can_force: bool = False,
     ) -> None:
-        db = self.read()
-        db.setdefault(str(season_id), {})[str(match_key)] = {
-            "message_id": int(message_id),
-            "channel_id": int(channel_id),
-            "can_force": bool(can_force),
-        }
-        self.commit(db)
+        db.set_discord_message(
+            str(season_id),
+            "ready_panel",
+            str(match_key),
+            int(channel_id),
+            int(message_id),
+            extra={"can_force": bool(can_force)},
+        )
 
     def update_can_force(self, season_id: str, match_key: str, can_force: bool) -> None:
-        db = self.read()
-        entry = (db.get(str(season_id)) or {}).get(str(match_key))
-        if not entry:
+        rec = db.get_discord_message(str(season_id), "ready_panel", str(match_key))
+        if not rec:
             return
-        entry["can_force"] = bool(can_force)
-        self.commit(db)
+        extra = dict(rec["extra"])
+        extra["can_force"] = bool(can_force)
+        db.set_discord_message(
+            str(season_id),
+            "ready_panel",
+            str(match_key),
+            int(rec["channel_id"]),
+            int(rec["message_id"]),
+            extra=extra,
+        )
 
     def remove(self, season_id: str, match_key: str) -> None:
-        db = self.read()
-        bucket = db.get(str(season_id))
-        if bucket and str(match_key) in bucket:
-            del bucket[str(match_key)]
-            self.commit(db)
+        db.delete_discord_message(str(season_id), "ready_panel", str(match_key))
 
     def clear_season(self, season_id: str) -> None:
-        db = self.read()
-        if str(season_id) in db:
-            del db[str(season_id)]
-            self.commit(db)
+        db.execute(
+            "DELETE FROM discord_messages WHERE season_id = ? AND kind = 'ready_panel'",
+            (str(season_id),),
+        )
 
     def items(self, season_id: str):
-        bucket = self.read().get(str(season_id)) or {}
-        for match_key, entry in bucket.items():
-            yield match_key, entry
+        for rec in db.list_discord_messages(str(season_id), "ready_panel"):
+            yield rec["key"], {
+                "message_id": int(rec["message_id"]),
+                "channel_id": int(rec["channel_id"]),
+                "can_force": bool(rec["extra"].get("can_force", False)),
+            }
 
 
-class BenchPanels(Storage):
-    def __init__(self) -> None:
-        super().__init__("bench_panels.json", "tournament")
-        if not self.path.exists():
-            self.commit({})
-
+class BenchPanels:
     @staticmethod
     def _key(match_key: str, team: str) -> str:
         return f"{match_key}|{team}"
 
     def get(self, season_id: str, match_key: str, team: str) -> dict | None:
-        bucket = self.read().get(str(season_id)) or {}
-        return bucket.get(self._key(match_key, team))
+        rec = db.get_discord_message(
+            str(season_id), "bench_panel", self._key(match_key, team)
+        )
+        if not rec:
+            return None
+        return {
+            "message_id": int(rec["message_id"]),
+            "channel_id": int(rec["channel_id"]),
+            "out_discord_id": str(rec["extra"].get("out_discord_id") or ""),
+        }
 
     def set(
         self,
@@ -79,34 +92,36 @@ class BenchPanels(Storage):
         channel_id: int,
         out_discord_id: str,
     ) -> None:
-        db = self.read()
-        db.setdefault(str(season_id), {})[self._key(match_key, team)] = {
-            "message_id": int(message_id),
-            "channel_id": int(channel_id),
-            "out_discord_id": str(out_discord_id),
-        }
-        self.commit(db)
+        db.set_discord_message(
+            str(season_id),
+            "bench_panel",
+            self._key(match_key, team),
+            int(channel_id),
+            int(message_id),
+            extra={"out_discord_id": str(out_discord_id)},
+        )
 
     def remove(self, season_id: str, match_key: str, team: str) -> None:
-        db = self.read()
-        bucket = db.get(str(season_id))
-        if not bucket:
-            return
-        if self._key(match_key, team) in bucket:
-            del bucket[self._key(match_key, team)]
-            self.commit(db)
+        db.delete_discord_message(
+            str(season_id), "bench_panel", self._key(match_key, team)
+        )
 
     def clear_season(self, season_id: str) -> None:
-        db = self.read()
-        if str(season_id) in db:
-            del db[str(season_id)]
-            self.commit(db)
+        db.execute(
+            "DELETE FROM discord_messages WHERE season_id = ? AND kind = 'bench_panel'",
+            (str(season_id),),
+        )
 
     def items(self, season_id: str):
-        bucket = self.read().get(str(season_id)) or {}
-        for key, entry in bucket.items():
-            match_key, team = key.split("|", 1)
-            yield match_key, team, entry
+        for rec in db.list_discord_messages(str(season_id), "bench_panel"):
+            if "|" not in rec["key"]:
+                continue
+            match_key, team = rec["key"].split("|", 1)
+            yield match_key, team, {
+                "message_id": int(rec["message_id"]),
+                "channel_id": int(rec["channel_id"]),
+                "out_discord_id": str(rec["extra"].get("out_discord_id") or ""),
+            }
 
 
 ready_panels = ReadyPanels()

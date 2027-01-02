@@ -61,7 +61,7 @@ def _player_name_map(sid: str) -> dict[str, str]:
     for aid, p in tier_storage.get_season_snapshot().players.items():
         if p.name:
             names[aid] = _clean_name(p.name)
-    stats_raw = _read_json(SEASONS_DIR / sid / "stats.json")
+    stats_raw = _read_season_stats(sid)
     for aid, entry in stats_raw.items():
         if isinstance(entry, dict) and entry.get("name"):
             names[aid] = _clean_name(entry["name"])
@@ -117,6 +117,29 @@ def _enrich_team(team: TeamSchema, is_admin: bool, names: dict[str, str], record
 
 def _fallback_placements(sid: str, limit: int = 16) -> list[PlacementSchema]:
     return []
+
+
+def _read_season_stats(sid: str) -> dict:
+    from server.db import db
+
+    rows = db.query_all(
+        "SELECT account_id, name, score, kills, deaths, games, rank "
+        "FROM stats WHERE scope = ? ORDER BY rank ASC",
+        (str(sid),),
+    )
+    if rows:
+        return {
+            r["account_id"]: {
+                "name": r["name"],
+                "score": r["score"],
+                "kills": r["kills"],
+                "deaths": r["deaths"],
+                "games": r["games"],
+                "rank": r["rank"],
+            }
+            for r in rows
+        }
+    return _read_json(SEASONS_DIR / sid / "stats.json")
 
 
 def _read_json(path: Path) -> dict:
@@ -422,7 +445,7 @@ async def season_placements(request: web.Request) -> web.Response:
 async def season_stats(request: web.Request) -> web.Response:
     """Per-season player stats, keyed by account id."""
     sid = _resolve(request.match_info["season_id"])
-    raw = _read_json(SEASONS_DIR / sid / "stats.json")
+    raw = _read_season_stats(sid)
     try:
         player_teams = Registration(sid).read().players
     except Exception:
@@ -599,7 +622,7 @@ async def season_overview(request: web.Request) -> web.Response:
     except Exception:
         gs_dict = None
     placements = meta.placements or (_fallback_placements(sid) if season.stage == TournamentStage.COMPLETED else [])
-    stats_raw = _read_json(SEASONS_DIR / sid / "stats.json")
+    stats_raw = _read_season_stats(sid)
     for aid, entry in stats_raw.items():
         if isinstance(entry, dict):
             if entry.get("name"):
@@ -675,7 +698,7 @@ async def player_profile(request: web.Request) -> web.Response:
         key=lambda item: int(item[0]) if item[0].isdigit() else 0,
         reverse=True,
     ):
-        stats_raw = _read_json(SEASONS_DIR / sid / "stats.json")
+        stats_raw = _read_season_stats(sid)
         st = stats_raw.get(account_id)
         team_name = None
         try:

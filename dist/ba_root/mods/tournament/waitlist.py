@@ -1,47 +1,76 @@
-"""waitlist.py — queued teams for a season, waiting for a slot to open up.
-
-a slot opens when a registered team expires or is dissolved before the
-tournament starts. the bot promotes the oldest queued entry into a real
-team automatically (see Registration.promote_from_waitlist + the bot's
-announce_waitlist_promotion).
-"""
+"""waitlist.py — queued teams for a season, backed by SQLite WAL `waitlist` table."""
 
 from __future__ import annotations
 
+import json
 import time
 
-from server.storage import Storage
+from server.db import db
 from tournament.schema import WaitlistEntrySchema, WaitlistSchema
-from tournament.storage import SEASONS_DIR
 
 
-class Waitlist(Storage):
+class Waitlist:
     """queued teams for a season, ordered by when they were added."""
 
     def __init__(self, season_id: str) -> None:
-        self.season_id = season_id
-        super().__init__("waitlist.json", SEASONS_DIR / season_id)
+        self.season_id = str(season_id)
         self.bootstrap()
 
     def bootstrap(self) -> None:
-        if not self.path.exists():
-            self.commit(WaitlistSchema())
+        db.init()
 
     def read(self) -> WaitlistSchema:
-        return WaitlistSchema.from_dict(super().read())
+        rows = db.query_all(
+            "SELECT captain_discord_id, team_name, invited_member_ids_json, added_at "
+            "FROM waitlist WHERE season_id = ? ORDER BY id ASC",
+            (self.season_id,),
+        )
+        entries = []
+        for r in rows:
+            try:
+                invited = json.loads(r["invited_member_ids_json"])
+            except json.JSONDecodeError:
+                invited = []
+            entries.append(
+                WaitlistEntrySchema(
+                    captain_discord_id=r["captain_discord_id"],
+                    team_name=r["team_name"],
+                    invited_member_ids=[str(m) for m in invited],
+                    added_at=r["added_at"],
+                )
+            )
+        return WaitlistSchema(entries=entries)
 
     def commit(self, data: WaitlistSchema) -> None:
-        super().commit(data.to_dict())
+        with db.transaction() as c:
+            c.execute("DELETE FROM waitlist WHERE season_id = ?", (self.season_id,))
+            for e in data.entries:
+                c.execute(
+                    "INSERT INTO waitlist "
+                    "(season_id, captain_discord_id, team_name, invited_member_ids_json, added_at) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    (
+                        self.season_id,
+                        str(e.captain_discord_id),
+                        str(e.team_name),
+                        json.dumps([str(m) for m in e.invited_member_ids]),
+                        float(e.added_at),
+                    ),
+                )
 
     def __len__(self) -> int:
-        return len(self.read().entries)
+        row = db.query_one(
+            "SELECT COUNT(*) AS c FROM waitlist WHERE season_id = ?",
+            (self.season_id,),
+        )
+        return int(row["c"]) if row else 0
 
     def is_waitlisted(self, captain_discord_id: str) -> bool:
-        captain_discord_id = str(captain_discord_id)
-        return any(
-            e.captain_discord_id == captain_discord_id
-            for e in self.read().entries
+        row = db.query_one(
+            "SELECT 1 FROM waitlist WHERE season_id = ? AND captain_discord_id = ?",
+            (self.season_id, str(captain_discord_id)),
         )
+        return row is not None
 
     def position_of(self, captain_discord_id: str) -> int | None:
         captain_discord_id = str(captain_discord_id)
@@ -51,34 +80,33 @@ class Waitlist(Storage):
         return None
 
     def add(self, captain_discord_id: str, team_name: str, invited_member_ids: list) -> bool:
-        """appends an entry. returns False if the captain is already queued."""
         captain_discord_id = str(captain_discord_id)
-        db = self.read()
-        if any(e.captain_discord_id == captain_discord_id for e in db.entries):
+        if self.is_waitlisted(captain_discord_id):
             return False
-        db.entries.append(WaitlistEntrySchema(
-            captain_discord_id=captain_discord_id,
-            team_name=team_name,
-            invited_member_ids=[str(m) for m in invited_member_ids],
-            added_at=time.time(),
-        ))
-        self.commit(db)
+        db.execute(
+            "INSERT INTO waitlist "
+            "(season_id, captain_discord_id, team_name, invited_member_ids_json, added_at) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (
+                self.season_id,
+                captain_discord_id,
+                team_name,
+                json.dumps([str(m) for m in invited_member_ids]),
+                time.time(),
+            ),
+        )
         return True
 
     def remove(self, captain_discord_id: str) -> bool:
-        captain_discord_id = str(captain_discord_id)
-        db = self.read()
-        before = len(db.entries)
-        db.entries = [e for e in db.entries if e.captain_discord_id != captain_discord_id]
-        if len(db.entries) == before:
-            return False
-        self.commit(db)
-        return True
+        cur = db.execute(
+            "DELETE FROM waitlist WHERE season_id = ? AND captain_discord_id = ?",
+            (self.season_id, str(captain_discord_id)),
+        )
+        return cur.rowcount > 0
 
     def add_strict(
         self, captain_discord_id: str, team_name: str, invited_member_ids: list
     ) -> tuple[bool, str, WaitlistEntrySchema | None]:
-        """validates links, uniqueness, size, and existing registrations before queueing."""
         from tournament.link import link
         from tournament.registration import Registration, _season_team_size
 
@@ -100,12 +128,12 @@ class Waitlist(Storage):
         if team_name in reg_db.teams:
             return False, "A team with that name already exists.", None
 
-        db = self.read()
-        if any(e.team_name.lower() == team_name.lower() for e in db.entries):
+        existing = self.read()
+        if any(e.team_name.lower() == team_name.lower() for e in existing.entries):
             return False, "That team name is already waitlisted.", None
 
         queued_ids = set()
-        for e in db.entries:
+        for e in existing.entries:
             queued_ids.add(e.captain_discord_id)
             queued_ids.update(e.invited_member_ids)
 
@@ -124,12 +152,21 @@ class Waitlist(Storage):
             invited_member_ids=invited,
             added_at=time.time(),
         )
-        db.entries.append(entry)
-        self.commit(db)
+        db.execute(
+            "INSERT INTO waitlist "
+            "(season_id, captain_discord_id, team_name, invited_member_ids_json, added_at) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (
+                self.season_id,
+                entry.captain_discord_id,
+                entry.team_name,
+                json.dumps(entry.invited_member_ids),
+                entry.added_at,
+            ),
+        )
         return True, "Added to waitlist.", entry
 
     def entry_of(self, discord_id: str) -> tuple[WaitlistEntrySchema | None, int | None]:
-        """returns (entry, 1-based position) for a captain or invited member."""
         discord_id = str(discord_id)
         for idx, entry in enumerate(self.read().entries, start=1):
             if entry.captain_discord_id == discord_id or discord_id in entry.invited_member_ids:
@@ -137,18 +174,26 @@ class Waitlist(Storage):
         return None, None
 
     def clear(self) -> int:
-        db = self.read()
-        count = len(db.entries)
-        if count:
-            db.entries = []
-            self.commit(db)
-        return count
+        cur = db.execute("DELETE FROM waitlist WHERE season_id = ?", (self.season_id,))
+        return int(cur.rowcount or 0)
 
     def pop_next(self) -> WaitlistEntrySchema | None:
-        """removes and returns the oldest queued entry, or None when empty."""
-        db = self.read()
-        if not db.entries:
-            return None
-        entry = db.entries.pop(0)
-        self.commit(db)
-        return entry
+        with db.transaction() as c:
+            row = c.execute(
+                "SELECT id, captain_discord_id, team_name, invited_member_ids_json, added_at "
+                "FROM waitlist WHERE season_id = ? ORDER BY id ASC LIMIT 1",
+                (self.season_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            c.execute("DELETE FROM waitlist WHERE id = ?", (row["id"],))
+        try:
+            invited = json.loads(row["invited_member_ids_json"])
+        except json.JSONDecodeError:
+            invited = []
+        return WaitlistEntrySchema(
+            captain_discord_id=row["captain_discord_id"],
+            team_name=row["team_name"],
+            invited_member_ids=[str(m) for m in invited],
+            added_at=row["added_at"],
+        )

@@ -1,40 +1,99 @@
-"""stats storage."""
+"""stats storage backed by SQLite WAL `stats` table."""
 
 from __future__ import annotations
 
-import bascenev1
+from pathlib import Path
 
-from server.storage import Storage
+from server.db import db
 from tournament.storage import SEASONS_DIR
 
 
-class Stats(Storage):
+def _scope_for_path(external_path: Path | None) -> str:
+    if external_path is None:
+        return "casual"
+    p = Path(external_path)
+    if p.name == "stats.json" and p.parent.name.isdigit():
+        return p.parent.name
+    return p.stem or "casual"
+
+
+class Stats:
     """stats storage class."""
 
     def __init__(self) -> None:
-        super().__init__("stats.json", "stats")
-        self.tournament_path = SEASONS_DIR
-        self.top = []
+        self.tournament_path: Path = SEASONS_DIR
+        self.top: list[str] = []
 
     def bootstrap(self) -> None:
-        """creates essential files."""
-        if not self.path.exists():
-            self.commit({})
+        """ensures the stats table exists."""
+        db.init()
+
+    def read(self, external_path: Path | None = None) -> dict[str, dict]:
+        scope = _scope_for_path(external_path)
+        rows = db.query_all(
+            "SELECT account_id, name, score, kills, deaths, games, rank "
+            "FROM stats WHERE scope = ? ORDER BY rank ASC",
+            (scope,),
+        )
+        return {
+            r["account_id"]: {
+                "name": r["name"],
+                "score": r["score"],
+                "kills": r["kills"],
+                "deaths": r["deaths"],
+                "games": r["games"],
+                "rank": r["rank"],
+            }
+            for r in rows
+        }
+
+    def commit(self, data: dict, external_path: Path | None = None) -> None:
+        scope = _scope_for_path(external_path)
+        with db.transaction() as c:
+            c.execute("DELETE FROM stats WHERE scope = ?", (scope,))
+            for aid, st in data.items():
+                c.execute(
+                    "INSERT INTO stats (scope, account_id, name, score, kills, deaths, games, rank) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        scope,
+                        str(aid),
+                        str(st.get("name") or ""),
+                        int(st.get("score") or 0),
+                        int(st.get("kills") or 0),
+                        int(st.get("deaths") or 0),
+                        int(st.get("games") or 0),
+                        int(st.get("rank") or 0),
+                    ),
+                )
 
     def get(self, account_id: str) -> dict[str, int] | None:
-        """returns the stats of the account."""
-        stats = self.read()
-        return stats.get(account_id, None)
+        """returns the casual stats of the account."""
+        row = db.query_one(
+            "SELECT name, score, kills, deaths, games, rank FROM stats "
+            "WHERE scope = 'casual' AND account_id = ?",
+            (str(account_id),),
+        )
+        if row is None:
+            return None
+        return {
+            "name": row["name"],
+            "score": row["score"],
+            "kills": row["kills"],
+            "deaths": row["deaths"],
+            "games": row["games"],
+            "rank": row["rank"],
+        }
 
     def sort(self, tournament: bool = False) -> None:
         """sorts the stats in descending order."""
         if tournament:
-            stats = self.read(external_path=self.tournament_path)
+            raw = self.read(external_path=self.tournament_path)
         else:
             self.top.clear()
-            stats = self.read()
+            raw = self.read()
         sorted_raw = sorted(
-            stats.items(),
+            raw.items(),
             key=lambda item: (
                 item[1]["score"],
                 item[1]["kills"],
@@ -47,7 +106,7 @@ class Stats(Storage):
         for rank, (account_id, data) in enumerate(sorted_raw, start=1):
             if rank <= 3 and not tournament:
                 self.top.append(data["name"])
-            data = dict(data)  # copying to avoid mutating og ref.
+            data = dict(data)
             data["rank"] = rank
             sorted_stats[account_id] = data
 
@@ -56,11 +115,12 @@ class Stats(Storage):
         else:
             self.commit(sorted_stats)
 
-    def leaderboard(self, owner: bascenev1.Node | None) -> None:
+    def leaderboard(self, owner) -> None:
         """leaderboard for top rankers."""
+        import bascenev1
+
         y_pos = -80
         for rank, name in enumerate(self.top, start=1):
-            # image node
             self.image = bascenev1.newnode(
                 "image",
                 owner=owner,
@@ -73,8 +133,6 @@ class Stats(Storage):
                     "color": (0.7, 0.3, 0),
                 },
             )
-
-            # text node
             self.text = bascenev1.newnode(
                 "text",
                 owner=owner,

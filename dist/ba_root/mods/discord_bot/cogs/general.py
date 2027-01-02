@@ -61,11 +61,18 @@ class GeneralCommands(commands.Cog):
         if not response["players"]:
             await interaction.followup.send("There are no players in the server")
             return
-        heads = "{0:^16}{1:^15}\n"
-        result = ""
-        for player in response["players"]:
-            result += heads.format(player["name"], player["client_id"])
-        await interaction.followup.send(result)
+        players = response["players"]
+        lines = [f"`#{p['client_id']}` — {p['name']}" for p in players]
+        view = discord.ui.LayoutView(timeout=120)
+        view.add_item(
+            discord.ui.Container(
+                discord.ui.TextDisplay(f"### Online Players ({len(players)})"),
+                discord.ui.Separator(),
+                discord.ui.TextDisplay("\n".join(lines)),
+                accent_color=discord.Color.from_rgb(34, 200, 240),
+            )
+        )
+        await interaction.followup.send(view=view, allowed_mentions=discord.AllowedMentions.none())
 
     @app_commands.command(name="announce")
     @app_commands.describe(

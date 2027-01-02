@@ -1,58 +1,51 @@
-"""match_threads.py — the bot's registry of live match threads for the current round."""
+"""match_threads.py — registry of live match threads backed by SQLite WAL `discord_messages`."""
 
 from __future__ import annotations
 
-from server.storage import Storage
+from server.db import db
 from tournament.schema import MatchThreadsSchema
 
 
-class MatchThreads(Storage):
-    """a single slot: the current season's round threads. cleared on each new round."""
-
-    def __init__(self) -> None:
-        super().__init__("match_threads.json", "tournament")
-        self.bootstrap()
-
-    def bootstrap(self) -> None:
-        if not self.path.exists():
-            self.commit(MatchThreadsSchema())
-
-    def read(self) -> MatchThreadsSchema:
-        try:
-            return MatchThreadsSchema.from_dict(super().read())
-        except Exception:
-            # a file from an older shape, just start clean.
-            return MatchThreadsSchema()
-
-    def commit(self, data: MatchThreadsSchema) -> None:
-        super().commit(data.to_dict())
-
+class MatchThreads:
     def get(self, season_id: str) -> dict[str, int]:
-        """match key -> thread id for this season, or {} when the stored one is stale."""
-        data = self.read()
-        if data.season_id != str(season_id):
-            return {}
-        return dict(data.threads)
+        return {
+            rec["key"]: int(rec["message_id"])
+            for rec in db.list_discord_messages(str(season_id), "match_thread")
+            if rec["message_id"]
+        }
 
     def set(self, season_id: str, threads: dict[str, int]) -> None:
-        self.commit(MatchThreadsSchema(
-            season_id=str(season_id),
-            threads={str(k): int(v) for k, v in threads.items()},
-        ))
+        sid = str(season_id)
+        with db.transaction() as c:
+            c.execute(
+                "DELETE FROM discord_messages WHERE kind = 'match_thread'"
+            )
+            for k, v in threads.items():
+                c.execute(
+                    "INSERT INTO discord_messages "
+                    "(season_id, kind, msg_key, channel_id, message_id, extra_json, updated_at) "
+                    "VALUES (?, 'match_thread', ?, 0, ?, '{}', strftime('%s','now'))",
+                    (sid, str(k), int(v)),
+                )
 
     def remove(self, season_id: str, key: str) -> int | None:
-        """forgets one match's thread, returning its id, or None when unknown."""
-        data = self.read()
-        if data.season_id != str(season_id):
+        rec = db.get_discord_message(str(season_id), "match_thread", str(key))
+        if rec is None:
             return None
-        tid = data.threads.pop(str(key), None)
-        if tid is None:
-            return None
-        self.commit(data)
-        return int(tid)
+        tid = int(rec["message_id"])
+        db.delete_discord_message(str(season_id), "match_thread", str(key))
+        return tid
 
     def clear(self) -> None:
-        self.commit(MatchThreadsSchema())
+        db.execute("DELETE FROM discord_messages WHERE kind = 'match_thread'")
+
+    def read(self) -> MatchThreadsSchema:
+        rows = db.list_discord_messages(kind="match_thread")
+        sid = rows[0]["season_id"] if rows else ""
+        return MatchThreadsSchema(
+            season_id=sid,
+            threads={r["key"]: int(r["message_id"]) for r in rows},
+        )
 
 
 match_threads = MatchThreads()

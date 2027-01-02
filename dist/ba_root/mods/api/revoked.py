@@ -1,28 +1,32 @@
-"""revoked JWT ids, checked on every authenticated request."""
+"""revoked JWT ids backed by SQLite WAL `api_revoked` table."""
+
+from __future__ import annotations
 
 import time
 
-from server.storage import Storage
+from server.db import db
 
-# keep revoked entries an hour longer than any token could possibly live.
 BUFFER_SECONDS = 60 * 60
 
 
-class Revoked(Storage):
-    def __init__(self) -> None:
-        super().__init__("revoked.json", "api")
-        if not self.path.exists():
-            self.commit({})
-
+class Revoked:
     def is_revoked(self, jti: str) -> bool:
-        return str(jti) in self.read()
+        row = db.query_one(
+            "SELECT 1 FROM api_revoked WHERE jti = ?", (str(jti),)
+        )
+        return row is not None
 
     def revoke(self, jti: str, exp: int) -> None:
-        db = self.read()
-        db[str(jti)] = int(exp)
         now = int(time.time())
-        db = {k: v for k, v in db.items() if int(v) + BUFFER_SECONDS > now}
-        self.commit(db)
+        with db.transaction() as c:
+            c.execute(
+                "INSERT OR REPLACE INTO api_revoked (jti, expires_at) VALUES (?, ?)",
+                (str(jti), float(exp)),
+            )
+            c.execute(
+                "DELETE FROM api_revoked WHERE expires_at + ? <= ?",
+                (BUFFER_SECONDS, now),
+            )
 
 
 revoked = Revoked()

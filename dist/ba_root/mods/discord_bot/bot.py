@@ -48,6 +48,7 @@ class DiscordBot(commands.Bot):
         self._events: EventReceiver | None = None
         self._reconciled = False
         self._commands_synced = False
+        self._presence_task: asyncio.Task | None = None
 
     async def setup_hook(self) -> None:
         self._restore_invitations()
@@ -119,11 +120,38 @@ class DiscordBot(commands.Bot):
             return
         print(f"Discord: An error occurred while executing the command: {format_exc()}")
 
+    async def _presence_loop(self) -> None:
+        from server.status import server_status_store
+
+        while not self.is_closed():
+            try:
+                snap = await asyncio.to_thread(server_status_store.snapshot)
+                if snap.get("online"):
+                    match = snap.get("active_match") or ""
+                    count = int(snap.get("player_count") or 0)
+                    map_name = snap.get("map") or ""
+                    if match:
+                        status_text = f"LIVE: {match}"
+                        act_type = ActivityType.watching
+                    elif count > 0:
+                        suffix = f" on {map_name}" if map_name else ""
+                        status_text = f"{count} online{suffix}"
+                        act_type = ActivityType.watching
+                    else:
+                        status_text = "server open · 0 online"
+                        act_type = ActivityType.listening
+                else:
+                    status_text = "server offline"
+                    act_type = ActivityType.watching
+                await self.change_presence(
+                    activity=Activity(type=act_type, name=status_text[:120])
+                )
+            except Exception:
+                pass
+            await asyncio.sleep(30)
+
     async def on_ready(self):
         print(f"Discord: logged in as {self.user}")
-        await self.change_presence(
-            activity=Activity(type=ActivityType.listening, name="Zzzzzz....")
-        )
         if not self._commands_synced:
             self._commands_synced = True
             for guild in self.guilds:
@@ -135,9 +163,13 @@ class DiscordBot(commands.Bot):
         if not self._reconciled:
             self._reconciled = True
             render_worker.start(self.loop)
+            self._presence_task = self.loop.create_task(self._presence_loop())
             await reconcile_match_threads(self)
 
     async def close(self) -> None:
+        if self._presence_task:
+            self._presence_task.cancel()
+            self._presence_task = None
         if self._events:
             self._events.shutdown()
             self._events = None

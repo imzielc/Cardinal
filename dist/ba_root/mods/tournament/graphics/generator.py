@@ -340,6 +340,9 @@ def draw_alpha_rounded_rectangle(
     _glass(img, box, radius, fill, outline, width, big)
 
 
+_BG_CACHE: dict[tuple, Image.Image] = {}
+
+
 def make_background(
     width,
     height,
@@ -350,7 +353,12 @@ def make_background(
     star_radius_choices=(1, 1, 1, 2),
     star_alpha_range=(25, 95),
 ):
-    """deep navy gradient + soft cyan light orbs (so the glass has something to blur) + dot grid."""
+    """deep navy gradient + soft cyan light orbs (cached per canvas config) + dot grid."""
+    cache_key = (width, height, ellipse1, ellipse2, star_count, star_seed, star_radius_choices, star_alpha_range)
+    cached = _BG_CACHE.get(cache_key)
+    if cached is not None:
+        return cached.copy()
+
     grad = Image.linear_gradient("L").resize((width, height))
     img = Image.composite(
         Image.new("RGB", (width, height), BG_BOTTOM),
@@ -388,7 +396,8 @@ def make_background(
             d.ellipse((x - r, y - r, x + r, y + r), fill=(150, 225, 255, a))
 
     img.alpha_composite(ov)
-    return img
+    _BG_CACHE[cache_key] = img
+    return img.copy()
 
 
 def add_watermark(
@@ -514,7 +523,19 @@ def generate_match_result(data: dict, webhook: Webhook) -> None:
     winner_text = f"WINNER: {data['winner'].upper()}"
     tag_font = get_font(22, bold=True)
     mvp_name = str(data.get("mvp") or "").strip()
-    if mvp_name:
+    box_score = [p for p in (data.get("box_score") or []) if isinstance(p, dict)][:5]
+    if box_score:
+        center_text(d, center_x, top_y + card_h - 86, winner_text, tag_font, GOLD)
+        if mvp_name:
+            mvp_font = get_font(19, bold=True)
+            center_text(d, center_x, top_y + card_h - 52, f"MVP: {mvp_name}", mvp_font, CYAN)
+        bs_font = get_font(17, bold=False)
+        bs_parts = [
+            f"{clean_text(p.get('name', '?'))} ({p.get('kills', 0)}K/{p.get('deaths', 0)}D)"
+            for p in box_score
+        ]
+        center_text(d, center_x, top_y + card_h - 22, "  ·  ".join(bs_parts), bs_font, MUTED)
+    elif mvp_name:
         center_text(d, center_x, top_y + card_h - 68, winner_text, tag_font, GOLD)
         mvp_font = get_font(19, bold=True)
         center_text(d, center_x, top_y + card_h - 32, f"MVP: {mvp_name}", mvp_font, CYAN)
@@ -2117,13 +2138,35 @@ if __name__ == "__main__":
         generate_match_result(data["details"], webhook)
 
     elif data["type"] == "player-standings":
-        # wait briefly for stats.json to flush instead of always sleeping 10s
+        # Read directly from SQLite `stats` table (wait briefly if empty).
+        from server.db import db
+
         stats_path = SEASON_DIR / "stats.json"
-        deadline = time.monotonic() + 10.0
+        deadline = time.monotonic() + 5.0
         while time.monotonic() < deadline:
-            if stats_path.exists() and stats_path.stat().st_size > 2:
+            row = db.query_one("SELECT COUNT(*) AS c FROM stats WHERE scope = ?", (str(season_id),))
+            if (row and row["c"] > 0) or (stats_path.exists() and stats_path.stat().st_size > 2):
                 break
             time.sleep(0.5)
+        rows = db.query_all(
+            "SELECT account_id, name, score, kills, deaths, games, rank "
+            "FROM stats WHERE scope = ? ORDER BY rank ASC",
+            (str(season_id),),
+        )
+        if rows:
+            tmp_stats = {
+                r["account_id"]: {
+                    "name": r["name"],
+                    "score": r["score"],
+                    "kills": r["kills"],
+                    "deaths": r["deaths"],
+                    "games": r["games"],
+                    "rank": r["rank"],
+                }
+                for r in rows
+            }
+            stats_path.parent.mkdir(parents=True, exist_ok=True)
+            stats_path.write_text(json.dumps(tmp_stats), encoding="utf-8")
         generate_player_standings(season_id, stats_path, webhook)
 
     elif data["type"] == "group-standings":

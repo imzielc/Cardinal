@@ -1,31 +1,46 @@
-"""best-effort audit trail of admin mutations."""
+"""best-effort audit trail of admin mutations backed by SQLite WAL `api_audit` table."""
 
+from __future__ import annotations
+
+import json
 import time
 
-from server.storage import Storage
+from server.db import db
 
 MAX_ENTRIES = 5000
 
 
-class Audit(Storage):
-    def __init__(self) -> None:
-        super().__init__("audit.json", "api")
-        if not self.path.exists():
-            self.commit([])
-
+class Audit:
     def log(self, actor: str, action: str, details: dict) -> None:
-        # no awaits between read and commit, so single-process asyncio
-        # handlers cannot interleave and lose entries.
-        entries = self.read()
-        if not isinstance(entries, list):
-            entries = []
-        entries.append({
-            "at": int(time.time()),
+        now = int(time.time())
+        entry = {
+            "at": now,
             "actor": actor,
             "action": action,
             "details": details,
-        })
-        self.commit(entries[-MAX_ENTRIES:])
+        }
+        with db.transaction() as c:
+            c.execute(
+                "INSERT INTO api_audit (created_at, entry_json) VALUES (?, ?)",
+                (float(now), json.dumps(entry)),
+            )
+            c.execute(
+                "DELETE FROM api_audit WHERE id NOT IN "
+                "(SELECT id FROM api_audit ORDER BY id DESC LIMIT ?)",
+                (MAX_ENTRIES,),
+            )
+
+    def read(self, limit: int = 100) -> list[dict]:
+        rows = db.query_all(
+            "SELECT entry_json FROM api_audit ORDER BY id DESC LIMIT ?", (limit,)
+        )
+        out = []
+        for r in rows:
+            try:
+                out.append(json.loads(r["entry_json"]))
+            except json.JSONDecodeError:
+                continue
+        return out
 
 
 audit = Audit()

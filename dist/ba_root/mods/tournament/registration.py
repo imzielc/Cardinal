@@ -1,8 +1,10 @@
+import json
 import time
 
 from server import config
 from server.enums import TeamStatus, TournamentStage, TournamentType
 from server.notify import send_event
+from server.db import db as cardinal_db
 from server.storage import Storage
 from tournament.link import link
 from tournament.storage import SEASONS_DIR
@@ -59,23 +61,123 @@ class Registration(Storage):
         self.bootstrap()
 
     def read(self) -> RegistrationSchema:
-        raw = super().read()
-        for team in (raw.get("teams") or {}).values():
-            st = team.get("status")
+        sid = str(self.season_id)
+        team_rows = cardinal_db.query_all(
+            "SELECT * FROM teams WHERE season_id = ?", (sid,)
+        )
+        member_rows = cardinal_db.query_all(
+            "SELECT * FROM team_members WHERE season_id = ?", (sid,)
+        )
+        members_by_team: dict[str, list[dict]] = {}
+        players: dict[str, str] = {}
+        for m in member_rows:
+            tid = m["team_id"]
+            try:
+                uuid_hist = json.loads(m["uuid_history_json"])
+            except json.JSONDecodeError:
+                uuid_hist = []
+            members_by_team.setdefault(tid, []).append({
+                "discord_id": m["discord_id"],
+                "account_id": m["account_id"],
+                "device_uuid": m["device_uuid"],
+                "accepted": bool(m["accepted"]),
+                "invited_at": m["invited_at"],
+                "role": m["role"],
+                "uuid_history": uuid_hist,
+                "pending_uuid": m["pending_uuid"],
+                "pending_at": m["pending_at"],
+                "last_rejected_uuid": m["last_rejected_uuid"],
+            })
+            if m["discord_id"]:
+                players[m["discord_id"]] = tid
+            if m["account_id"]:
+                players[m["account_id"]] = tid
+
+        teams_raw: dict[str, dict] = {}
+        for t in team_rows:
+            tid = t["id"]
+            st = t["status"]
             if st == "VERIFIED":
-                team["status"] = TeamStatus.REGISTERED
+                st = TeamStatus.REGISTERED
             elif st == "UNVERIFIED":
-                team["status"] = TeamStatus.IN_INVITATION
-        return RegistrationSchema.from_dict(raw)
+                st = TeamStatus.IN_INVITATION
+            try:
+                declined = json.loads(t["declined_json"])
+            except json.JSONDecodeError:
+                declined = {}
+            teams_raw[tid] = {
+                "id": tid,
+                "captain": t["captain"],
+                "status": st,
+                "members": members_by_team.get(tid, []),
+                "thread_id": t["thread_id"],
+                "invitation_message_id": t["invitation_message_id"],
+                "expires_at": t["expires_at"],
+                "declined": declined,
+                "role_id": t["role_id"],
+                "reminders_sent": t["reminders_sent"],
+                "last_reminded_at": t["last_reminded_at"],
+                "created_at": t["created_at"],
+            }
+        return RegistrationSchema.from_dict({"teams": teams_raw, "players": players})
 
     def commit(self, data: RegistrationSchema) -> None:
-        super().commit(data.to_dict())
+        sid = str(self.season_id)
+        with cardinal_db.transaction() as c:
+            c.execute(
+                "INSERT OR IGNORE INTO seasons (id, series, type, mode, stage) "
+                "VALUES (?, 'BO3', 'SOLO', 'SINGLE_ELIMINATION', 'NONE')",
+                (sid,),
+            )
+            c.execute("DELETE FROM team_members WHERE season_id = ?", (sid,))
+            c.execute("DELETE FROM teams WHERE season_id = ?", (sid,))
+            for tid, team in data.teams.items():
+                c.execute(
+                    "INSERT INTO teams "
+                    "(season_id, id, captain, status, thread_id, invitation_message_id, "
+                    "expires_at, declined_json, role_id, reminders_sent, last_reminded_at, created_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        sid,
+                        str(tid),
+                        str(team.captain),
+                        str(team.status),
+                        int(team.thread_id),
+                        int(team.invitation_message_id),
+                        float(team.expires_at),
+                        json.dumps(team.declined),
+                        int(team.role_id),
+                        int(team.reminders_sent),
+                        float(team.last_reminded_at),
+                        str(team.created_at),
+                    ),
+                )
+                for m in team.members:
+                    c.execute(
+                        "INSERT INTO team_members "
+                        "(season_id, team_id, discord_id, account_id, device_uuid, accepted, "
+                        "invited_at, role, uuid_history_json, pending_uuid, pending_at, last_rejected_uuid) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        (
+                            sid,
+                            str(tid),
+                            str(m.discord_id),
+                            str(m.account_id),
+                            str(m.device_uuid),
+                            1 if m.accepted else 0,
+                            float(m.invited_at),
+                            str(m.role),
+                            json.dumps(m.uuid_history),
+                            str(m.pending_uuid),
+                            float(m.pending_at),
+                            str(m.last_rejected_uuid),
+                        ),
+                    )
         from tournament.storage import seasons
         seasons.sync_team_count(self.season_id)
 
     def bootstrap(self):
-        if not self.path.exists():
-            self.commit(RegistrationSchema())
+        cardinal_db.init()
 
     # ---- lookups ----
 

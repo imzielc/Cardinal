@@ -7,6 +7,7 @@ import time
 from server import config
 from server.enums import Status, TournamentMode, TournamentStage
 from server.notify import send_event
+from server.db import db as cardinal_db
 from server.storage import Storage
 from tournament import posts, seeding, stages
 from tournament.storage import SEASONS_DIR
@@ -42,9 +43,8 @@ class Brackets(Storage):
 
     def bootstrap(self):
         """creates the file and setups up method"""
+        cardinal_db.init()
         self.registration = Registration(self.season_id)
-        if not self.path.exists():
-            self.commit_meta(BracketsMetaSchema())
 
     # ---- round transitions ----
 
@@ -330,17 +330,32 @@ class Brackets(Storage):
     # ---- knockout stage ----
 
     def read_stage(self) -> stages.Stage:
-        """reads all the rounds of the knockout stage."""
-        stage: stages.Stage = {}
-        for folder in sorted(self.rounds_dir.iterdir()):
-            if not folder.is_dir():
+        """reads all the rounds of the knockout stage from SQLite."""
+        sid = str(self.season_id)
+        round_rows = cardinal_db.query_all(
+            "SELECT scope, round_id, number, status FROM rounds "
+            "WHERE season_id = ? AND scope NOT LIKE 'group:%' ORDER BY number ASC",
+            (sid,),
+        )
+        match_rows = cardinal_db.query_all(
+            "SELECT scope, round_id, match_id, data_json FROM matches "
+            "WHERE season_id = ? AND scope NOT LIKE 'group:%'",
+            (sid,),
+        )
+        matches_map: dict[tuple[str, str], dict[str, dict]] = {}
+        for m in match_rows:
+            try:
+                matches_map.setdefault((m["scope"], m["round_id"]), {})[m["match_id"]] = json.loads(m["data_json"])
+            except json.JSONDecodeError:
                 continue
-            rounds = {
-                file.stem: RoundSchema.from_dict(self.read(file))
-                for file in folder.glob("*.json")
-            }
-            if rounds:
-                stage[folder.name] = rounds
+        stage: stages.Stage = {}
+        for r in round_rows:
+            scope, rid = r["scope"], r["round_id"]
+            stage.setdefault(scope, {})[rid] = RoundSchema.from_dict({
+                "number": r["number"],
+                "status": r["status"],
+                "matches": matches_map.get((scope, rid), {}),
+            })
         return stage
 
     @staticmethod
@@ -353,14 +368,35 @@ class Brackets(Storage):
         }
 
     def commit_stage(self, stage: stages.Stage, before: dict[str, str] | None = None) -> None:
-        """writes the rounds, only the ones that changed since the snapshot when there is one."""
+        """writes the rounds to SQLite, only the ones that changed since the snapshot."""
+        sid = str(self.season_id)
         after = self.snapshot(stage)
-        for key, text in after.items():
-            if before is not None and before.get(key) == text:
-                continue
-            path = self.rounds_dir / f"{key}.json"
-            path.parent.mkdir(parents=True, exist_ok=True)
-            self.commit(json.loads(text), path)
+        with cardinal_db.transaction() as c:
+            c.execute(
+                "INSERT OR IGNORE INTO seasons (id, series, type, mode, stage) "
+                "VALUES (?, 'BO3', 'SOLO', 'SINGLE_ELIMINATION', 'NONE')",
+                (sid,),
+            )
+            for key, text in after.items():
+                if before is not None and before.get(key) == text:
+                    continue
+                scope, rid = key.split("/", 1)
+                rdata = json.loads(text)
+                c.execute(
+                    "INSERT OR REPLACE INTO rounds (season_id, scope, round_id, number, status) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    (sid, scope, rid, int(rdata.get("number") or 0), str(rdata.get("status") or "PENDING")),
+                )
+                c.execute(
+                    "DELETE FROM matches WHERE season_id = ? AND scope = ? AND round_id = ?",
+                    (sid, scope, rid),
+                )
+                for mid, m in (rdata.get("matches") or {}).items():
+                    c.execute(
+                        "INSERT INTO matches (season_id, scope, round_id, match_id, data_json, status) "
+                        "VALUES (?, ?, ?, ?, ?, ?)",
+                        (sid, scope, rid, str(mid), json.dumps(m), str(m.get("status") or "PENDING")),
+                    )
 
     def start_stage(self, stage: stages.Stage, mode: TournamentMode) -> None:
         """saves a freshly built stage, makes it the active one and sends its brackets."""
@@ -759,16 +795,135 @@ class Brackets(Storage):
         runner.run(data={"type": "player-standings", "season_id": self.season_id})
 
     def read_meta(self) -> BracketsMetaSchema:
-        return BracketsMetaSchema.from_dict(self.read())
+        row = cardinal_db.query_one(
+            "SELECT * FROM brackets_meta WHERE season_id = ?", (str(self.season_id),)
+        )
+        if not row:
+            return BracketsMetaSchema()
+        return BracketsMetaSchema.from_dict({
+            "mode": row["mode"],
+            "started": bool(row["started"]),
+            "active_rounds": json.loads(row["active_rounds_json"]),
+            "total_rounds": row["total_rounds"],
+            "status": row["status"],
+            "placements": json.loads(row["placements_json"]),
+            "pending_round_start": json.loads(row["pending_round_start_json"]),
+        })
 
     def commit_meta(self, data: BracketsMetaSchema) -> None:
-        self.commit(data.to_dict())
+        sid = str(self.season_id)
+        with cardinal_db.transaction() as c:
+            c.execute(
+                "INSERT OR IGNORE INTO seasons (id, series, type, mode, stage) "
+                "VALUES (?, 'BO3', 'SOLO', 'SINGLE_ELIMINATION', 'NONE')",
+                (sid,),
+            )
+            c.execute(
+                "INSERT OR REPLACE INTO brackets_meta "
+                "(season_id, mode, started, active_rounds_json, total_rounds, status, placements_json, pending_round_start_json) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    sid,
+                    str(data.mode),
+                    1 if data.started else 0,
+                    json.dumps(data.active_rounds),
+                    int(data.total_rounds),
+                    str(data.status),
+                    json.dumps([p.to_dict() if hasattr(p, "to_dict") else p for p in data.placements]),
+                    json.dumps(data.pending_round_start),
+                ),
+            )
 
     def read_gs(self) -> GroupStageSchema:
-        return GroupStageSchema.from_dict(self.read(self.group_stage_path))
+        sid = str(self.season_id)
+        group_rows = cardinal_db.query_all(
+            "SELECT * FROM groups WHERE season_id = ? ORDER BY group_id ASC", (sid,)
+        )
+        if not group_rows:
+            return GroupStageSchema()
+        round_rows = cardinal_db.query_all(
+            "SELECT scope, round_id, number, status FROM rounds "
+            "WHERE season_id = ? AND scope LIKE 'group:%' ORDER BY number ASC",
+            (sid,),
+        )
+        match_rows = cardinal_db.query_all(
+            "SELECT scope, round_id, match_id, data_json FROM matches "
+            "WHERE season_id = ? AND scope LIKE 'group:%'",
+            (sid,),
+        )
+        matches_map: dict[tuple[str, str], dict[str, dict]] = {}
+        for m in match_rows:
+            try:
+                matches_map.setdefault((m["scope"], m["round_id"]), {})[m["match_id"]] = json.loads(m["data_json"])
+            except json.JSONDecodeError:
+                continue
+        rounds_by_group: dict[str, dict[str, dict]] = {}
+        for r in round_rows:
+            gid = r["scope"].split(":", 1)[1]
+            rid = r["round_id"]
+            rounds_by_group.setdefault(gid, {})[rid] = {
+                "number": r["number"],
+                "status": r["status"],
+                "matches": matches_map.get((r["scope"], rid), {}),
+            }
+        groups_out: dict[str, dict] = {}
+        for g in group_rows:
+            gid = g["group_id"]
+            groups_out[gid] = {
+                "standings": json.loads(g["standings_json"]),
+                "standings_sorted": json.loads(g["standings_sorted_json"]),
+                "role_id": g["role_id"],
+                "rounds": rounds_by_group.get(gid, {}),
+            }
+        return GroupStageSchema.from_dict({
+            "groups": groups_out,
+            "winning_teams_per_group": group_rows[0]["winning_teams_per_group"],
+            "status": group_rows[0]["group_stage_status"],
+        })
 
     def commit_gs(self, data: GroupStageSchema) -> None:
-        self.commit(data.to_dict(), self.group_stage_path)
+        sid = str(self.season_id)
+        with cardinal_db.transaction() as c:
+            c.execute(
+                "INSERT OR IGNORE INTO seasons (id, series, type, mode, stage) "
+                "VALUES (?, 'BO3', 'SOLO', 'SINGLE_ELIMINATION', 'NONE')",
+                (sid,),
+            )
+            c.execute("DELETE FROM groups WHERE season_id = ?", (sid,))
+            c.execute(
+                "DELETE FROM rounds WHERE season_id = ? AND scope LIKE 'group:%'",
+                (sid,),
+            )
+            for gid, g in data.groups.items():
+                c.execute(
+                    "INSERT INTO groups "
+                    "(season_id, group_id, winning_teams_per_group, group_stage_status, "
+                    "standings_json, standings_sorted_json, role_id) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        sid,
+                        str(gid),
+                        int(data.winning_teams_per_group),
+                        str(data.status),
+                        json.dumps(g.standings),
+                        json.dumps(g.standings_sorted),
+                        int(g.role_id),
+                    ),
+                )
+                scope = f"group:{gid}"
+                for rid, r in g.rounds.items():
+                    c.execute(
+                        "INSERT INTO rounds (season_id, scope, round_id, number, status) "
+                        "VALUES (?, ?, ?, ?, ?)",
+                        (sid, scope, str(rid), int(r.number), str(r.status)),
+                    )
+                    for mid, m in r.matches.items():
+                        md = m.to_dict() if hasattr(m, "to_dict") else m
+                        c.execute(
+                            "INSERT INTO matches (season_id, scope, round_id, match_id, data_json, status) "
+                            "VALUES (?, ?, ?, ?, ?, ?)",
+                            (sid, scope, str(rid), str(mid), json.dumps(md), str(md.get("status") or "PENDING")),
+                        )
 
     def list_matches(self, include_pending: bool = False) -> dict[str, MatchSchema]:
         """returns matches playable right now. pending rounds are excluded by default."""

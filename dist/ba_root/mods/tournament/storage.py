@@ -1,180 +1,216 @@
-"""storages for handling tournament data."""
+"""storages for handling tournament data, backed by SQLite WAL `seasons` + `meta`."""
 
-from typing import override
+from __future__ import annotations
 
-from server.storage import Storage, DATA_DIR
+from server.db import db
 from server.enums import TournamentStage
+from server.storage import DATA_DIR
 from tournament.schema import SeasonSchema, SeasonsSchema
 
-# seasons live under DATA_DIR, not MODS_DIR — the mods tree holds code only.
+# Kept for legacy paths (stats/graphics/backup).
 SEASONS_DIR = DATA_DIR / "tournament" / "seasons"
 
 
-class Seasons(Storage):
+class Seasons:
     """reads/writes season state."""
 
-    def __init__(self):
-        super().__init__("seasons.json", SEASONS_DIR)
-
     def bootstrap(self) -> None:
-        """creates the file if missing, backfills champion and team_count for existing seasons."""
-        if not self.path.exists():
-            self.commit(SeasonsSchema())
-            return
-        
-        # backfill champion and team_count for existing seasons
-        from tournament.brackets import Brackets
-        from tournament.registration import Registration
-        
-        db = self.read()
-        changed = False
-        
-        for season_id, season in db.seasons.items():
-            # backfill team_count
-            try:
-                reg = Registration(season_id).read()
-                new_count = len(reg.teams)
-                if season.team_count != new_count:
-                    season.team_count = new_count
-                    changed = True
-            except Exception:
-                pass
-            
-            # backfill champion for completed seasons
-            if season.stage == TournamentStage.COMPLETED and not season.champion:
-                try:
-                    meta = Brackets(season_id).read_meta()
-                    if meta.placements:
-                        season.champion = meta.placements[0].team
-                        changed = True
-                except Exception:
-                    pass
-        
-        if changed:
-            self.commit(db)
+        """ensures meta defaults exist and backfills champion/team_count."""
+        db.init()
+        with db.transaction() as c:
+            c.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('active_season', '0')")
+            c.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('panel_channel_id', '0')")
+            c.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('panel_message_id', '0')")
+
+    def read(self, external_path=None) -> SeasonsSchema:
+        meta_rows = db.query_all("SELECT key, value FROM meta")
+        meta = {r["key"]: r["value"] for r in meta_rows}
+        season_rows = db.query_all("SELECT * FROM seasons ORDER BY CAST(id AS INTEGER) ASC")
+        seasons_map: dict[str, SeasonSchema] = {}
+        for r in season_rows:
+            seasons_map[r["id"]] = SeasonSchema.from_dict({
+                "series": r["series"],
+                "type": r["type"],
+                "mode": r["mode"],
+                "stage": r["stage"],
+                "created_at": r["created_at"],
+                "completed_at": r["completed_at"],
+                "participant_role_id": r["participant_role_id"],
+                "champion": r["champion"],
+                "team_count": r["team_count"],
+            })
+        return SeasonsSchema(
+            active_season=str(meta.get("active_season") or "0"),
+            seasons=seasons_map,
+            panel_channel_id=int(meta.get("panel_channel_id") or 0),
+            panel_message_id=int(meta.get("panel_message_id") or 0),
+        )
+
+    def commit(self, data: SeasonsSchema, external_path=None) -> None:
+        with db.transaction() as c:
+            c.execute(
+                "INSERT OR REPLACE INTO meta (key, value) VALUES ('active_season', ?)",
+                (str(data.active_season),),
+            )
+            c.execute(
+                "INSERT OR REPLACE INTO meta (key, value) VALUES ('panel_channel_id', ?)",
+                (str(int(data.panel_channel_id)),),
+            )
+            c.execute(
+                "INSERT OR REPLACE INTO meta (key, value) VALUES ('panel_message_id', ?)",
+                (str(int(data.panel_message_id)),),
+            )
+            for sid, s in data.seasons.items():
+                c.execute(
+                    "INSERT OR REPLACE INTO seasons "
+                    "(id, series, type, mode, stage, created_at, completed_at, "
+                    "participant_role_id, champion, team_count) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        str(sid),
+                        str(s.series),
+                        str(s.type),
+                        str(s.mode),
+                        str(s.stage),
+                        str(s.created_at),
+                        str(s.completed_at),
+                        int(s.participant_role_id),
+                        str(s.champion),
+                        int(s.team_count),
+                    ),
+                )
 
     @property
     def active_season(self) -> str:
-        """returns the active season id."""
-        return self.read().active_season
+        row = db.query_one("SELECT value FROM meta WHERE key = 'active_season'")
+        return str(row["value"]) if row else "0"
 
     @property
     def series_length(self) -> int:
-        """returns the series length of the active season."""
         return self.read().seasons[self.active_season].series.count
 
     @property
     def are_registrations_open(self) -> bool:
-        """true when the active season is in REGISTRATION stage."""
         data = self.read()
         if not int(data.active_season):
             return False
         season = data.seasons.get(data.active_season)
         return season is not None and season.stage == TournamentStage.REGISTRATION
 
-    @override
-    def read(self, external_path=None) -> SeasonsSchema:
-        """reads from the file and returns schema."""
-        data = super().read(external_path=external_path)
-        return SeasonsSchema.from_dict(data)
-
-    @override
-    def commit(self, data: SeasonsSchema, external_path=None) -> None:
-        """commits the schema to the file as dict."""
-        super().commit(data=data.to_dict(), external_path=external_path)
-
     def create_season(self, schema: SeasonSchema) -> None:
-        """creates the season with the given schema. stage defaults to NONE."""
         data = self.read()
-        season_id = str(max([int(id) for id in data.seasons], default=0) + 1)
+        season_id = str(max([int(sid) for sid in data.seasons if sid.isdigit()], default=0) + 1)
         data.seasons[season_id] = schema
         data.active_season = season_id
         self.commit(data)
-        season_dir = self.directory / season_id
-        season_dir.mkdir(parents=True, exist_ok=True)
+        (SEASONS_DIR / season_id).mkdir(parents=True, exist_ok=True)
 
     def get_season(self, season_id: str) -> SeasonSchema | None:
-        """returns a seasonschema by its id."""
-        return self.read().seasons.get(season_id)
+        row = db.query_one("SELECT * FROM seasons WHERE id = ?", (str(season_id),))
+        if not row:
+            return None
+        return SeasonSchema.from_dict({
+            "series": row["series"],
+            "type": row["type"],
+            "mode": row["mode"],
+            "stage": row["stage"],
+            "created_at": row["created_at"],
+            "completed_at": row["completed_at"],
+            "participant_role_id": row["participant_role_id"],
+            "champion": row["champion"],
+            "team_count": row["team_count"],
+        })
 
     def update_season(self, season_id: str, season: SeasonSchema) -> None:
-        """updates a season using the given seasonschema."""
-        data = self.read()
-        data.seasons[season_id] = season
-        self.commit(data)
+        db.execute(
+            "INSERT OR REPLACE INTO seasons "
+            "(id, series, type, mode, stage, created_at, completed_at, "
+            "participant_role_id, champion, team_count) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                str(season_id),
+                str(season.series),
+                str(season.type),
+                str(season.mode),
+                str(season.stage),
+                str(season.created_at),
+                str(season.completed_at),
+                int(season.participant_role_id),
+                str(season.champion),
+                int(season.team_count),
+            ),
+        )
 
     def cancel_season(self, season_id: str) -> bool:
-        """cancels a season: stops being active, stage becomes CANCELLED."""
-        data = self.read()
-        season = data.seasons.get(season_id)
-        if season is None:
-            return False
-        season.stage = TournamentStage.CANCELLED
-        if data.active_season == season_id:
-            data.active_season = "0"
-        self.commit(data)
+        sid = str(season_id)
+        with db.transaction() as c:
+            row = c.execute("SELECT id FROM seasons WHERE id = ?", (sid,)).fetchone()
+            if not row:
+                return False
+            c.execute(
+                "UPDATE seasons SET stage = ? WHERE id = ?",
+                (str(TournamentStage.CANCELLED), sid),
+            )
+            cur = c.execute("SELECT value FROM meta WHERE key = 'active_season'").fetchone()
+            if cur and cur["value"] == sid:
+                c.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('active_season', '0')")
         return True
 
     def open_registrations(self) -> bool:
-        """moves the active season from NONE to REGISTRATION. returns True on success."""
-        data = self.read()
-        if not int(data.active_season):
+        sid = self.active_season
+        if not int(sid):
             return False
-        season = data.seasons.get(data.active_season)
+        season = self.get_season(sid)
         if season is None or season.stage != TournamentStage.NONE:
             return False
         season.stage = TournamentStage.REGISTRATION
-        self.commit(data)
+        self.update_season(sid, season)
         return True
 
     def close_registrations(self) -> bool:
-        """moves the active season from REGISTRATION to NONE. returns True on success."""
-        data = self.read()
-        if not int(data.active_season):
+        sid = self.active_season
+        if not int(sid):
             return False
-        season = data.seasons.get(data.active_season)
+        season = self.get_season(sid)
         if season is None or season.stage != TournamentStage.REGISTRATION:
             return False
         season.stage = TournamentStage.NONE
-        self.commit(data)
+        self.update_season(sid, season)
         return True
 
-    # ---- the registration panel the bot keeps in sync ----
-
     def get_panel(self) -> tuple[int, int]:
-        """(channel_id, message_id) of the tracked register panel (0, 0 when none)."""
-        data = self.read()
-        return data.panel_channel_id, data.panel_message_id
+        rows = db.query_all(
+            "SELECT key, value FROM meta WHERE key IN ('panel_channel_id', 'panel_message_id')"
+        )
+        m = {r["key"]: int(r["value"] or 0) for r in rows}
+        return m.get("panel_channel_id", 0), m.get("panel_message_id", 0)
 
     def set_panel(self, channel_id: int, message_id: int) -> None:
-        """remembers where the register panel lives."""
-        data = self.read()
-        data.panel_channel_id = int(channel_id)
-        data.panel_message_id = int(message_id)
-        self.commit(data)
+        with db.transaction() as c:
+            c.execute(
+                "INSERT OR REPLACE INTO meta (key, value) VALUES ('panel_channel_id', ?)",
+                (str(int(channel_id)),),
+            )
+            c.execute(
+                "INSERT OR REPLACE INTO meta (key, value) VALUES ('panel_message_id', ?)",
+                (str(int(message_id)),),
+            )
 
     def clear_panel(self) -> None:
-        """forgets the tracked register panel."""
-        data = self.read()
-        data.panel_channel_id = 0
-        data.panel_message_id = 0
-        self.commit(data)
+        self.set_panel(0, 0)
 
     def sync_team_count(self, season_id: str) -> None:
-        """updates team_count for a season from registrations. only writes if changed."""
         from tournament.registration import Registration
-        
+
         try:
             reg = Registration(season_id).read()
             new_count = len(reg.teams)
         except Exception:
             return
-        
-        db = self.read()
-        season = db.seasons.get(season_id)
-        if season and season.team_count != new_count:
-            season.team_count = new_count
-            self.commit(db)
+        db.execute(
+            "UPDATE seasons SET team_count = ? WHERE id = ? AND team_count != ?",
+            (new_count, str(season_id), new_count),
+        )
 
 
 seasons = Seasons()

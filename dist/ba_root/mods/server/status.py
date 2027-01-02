@@ -1,10 +1,12 @@
-"""lightweight live game-server status snapshot shared with the API via disk."""
+"""lightweight live game-server status snapshot shared with the API via SQLite WAL."""
 
 from __future__ import annotations
 
+import json
 import time
 
-from server.storage import DATA_DIR, MODS_DIR, Storage
+from server.db import db
+from server.storage import MODS_DIR
 
 ONLINE_TTL_SECONDS = 120.0
 HEARTBEAT_SECONDS = 30.0
@@ -15,9 +17,8 @@ def _clean_name(name: str) -> str:
     return cleaned or str(name)
 
 
-class ServerStatusStore(Storage):
+class ServerStatusStore:
     def __init__(self) -> None:
-        super().__init__("server_status.json", DATA_DIR)
         self._heartbeat_started = False
         self._timer = None
 
@@ -99,19 +100,34 @@ class ServerStatusStore(Storage):
 
         players = self._collect_players()
         party_name, max_players = self._server_meta()
+        now = time.time()
+        payload = {
+            "updated_at": now,
+            "party_name": party_name,
+            "max_players": max_players,
+            "map": map_name,
+            "mode": mode_name,
+            "player_count": len(players),
+            "players": players,
+            "active_match": active_match,
+        }
+        # Persist off the game logic thread so heartbeats never hitch gameplay.
+        db.enqueue_write(
+            lambda: db.execute(
+                "INSERT OR REPLACE INTO server_status (id, updated_at, data_json) "
+                "VALUES (1, ?, ?)",
+                (now, json.dumps(payload)),
+            )
+        )
+
+    def read(self) -> dict:
+        row = db.query_one("SELECT data_json FROM server_status WHERE id = 1")
+        if not row:
+            return {}
         try:
-            self.commit({
-                "updated_at": time.time(),
-                "party_name": party_name,
-                "max_players": max_players,
-                "map": map_name,
-                "mode": mode_name,
-                "player_count": len(players),
-                "players": players,
-                "active_match": active_match,
-            })
-        except Exception:
-            pass
+            return json.loads(row["data_json"])
+        except json.JSONDecodeError:
+            return {}
 
     def snapshot(self) -> dict:
         data = self.read()
@@ -131,7 +147,6 @@ class ServerStatusStore(Storage):
         }
 
     def start_heartbeat(self, interval: float = HEARTBEAT_SECONDS) -> None:
-        """writes an immediate status snapshot and refreshes via AppTimer on the game thread."""
         if self._heartbeat_started:
             return
         self._heartbeat_started = True

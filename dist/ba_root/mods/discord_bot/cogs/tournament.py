@@ -439,8 +439,33 @@ class TournamentCommands(
         )
         await interaction.response.send_message(prompt, view=view, ephemeral=True)
 
+    async def _match_autocomplete(
+        self, interaction: Interaction, current: str
+    ) -> list[app_commands.Choice[int]]:
+        sid = seasons.active_season
+        if not int(sid):
+            return []
+        try:
+            from tournament.brackets import Brackets
+            matches = Brackets(season_id=sid).list_matches()
+        except Exception:
+            return []
+        q = current.lower().strip()
+        choices: list[app_commands.Choice[int]] = []
+        for idx, (_key, match) in enumerate(matches.items(), start=1):
+            t1 = match.teams[0].name or "TBD"
+            t2 = match.teams[1].name or "TBD"
+            label = f"#{idx} {t1} vs {t2} ({round_label(match)})"[:100]
+            if q and q not in label.lower():
+                continue
+            choices.append(app_commands.Choice(name=label, value=idx))
+            if len(choices) >= 25:
+                break
+        return choices
+
     @app_commands.command(name="start-match")
-    @app_commands.describe(match_index="The match number from /tournament list")
+    @app_commands.describe(match_index="The match to start")
+    @app_commands.autocomplete(match_index=_match_autocomplete)
     @require(Authority.LEADER)
     async def start_match(self, interaction: Interaction, match_index: int) -> None:
         """starts a match by index. requires one ready player per team."""
@@ -625,6 +650,8 @@ class TournamentCommands(
         await refresh_register_panel(self.bot)
 
     @app_commands.command(name="win")
+    @app_commands.describe(match_index="The match to award")
+    @app_commands.autocomplete(match_index=_match_autocomplete)
     @require(Authority.LEADER)
     async def give_win(self, interaction: Interaction, match_index: int, team_index: int) -> None:
         """ gives win to the team"""
